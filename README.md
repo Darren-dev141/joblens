@@ -178,6 +178,8 @@ Known limits: a 200 page with the right words is evidence, not proof the apply f
 - The master-list counts describe one person's search funnel (one metro focus, one profile), not the job market.
 - The pipeline (the v2.0 toolkit plus the v2.1 ledger, pre-flight and scorer) is new; its tests are mocked/offline plus a local-HTTP smoke run, and it has not yet been run against a live local Fire-stack or a paid Firecrawl key. Pre-flight rules and requirement extraction are regex heuristics: JS-only pages arrive as `UNVERIFIED` unless rendered via Firecrawl, and unusual phrasing can slip past or over-trigger a rule, so read `PASS` as "no rule fired", not "safe to auto-apply". The older companion collector/classifier CLI (13/13 unit tests, headless-browser smoke) is still not part of this repo; the dashboard and its embedded datasets are the reviewed artifact — a second reviewer re-checked the founding data and executed the shipped app independently.
 
+- **v2.1.1 (December 11, 2026)** patched the four gaps a live 29-URL benchmark found in v2.1.0: requirement extraction leaking pay/EEO/form/blurb lines, pre-flight clearance wording and "N+ years in …" phrasing, scorer OR-groups and ambiguous words ("go"), and page metadata (placeholder/entity-laden titles, missing location). Each has offline regression tests in `tests/test_v211_*.py`. Extraction and pre-flight remain heuristics; see the benchmark before/after notes for measured numbers.
+
 ## Skills demonstrated
 
 Python · Data validation · Evidence auditing · HTML / CSS / JavaScript · Dashboard design · Technical writing
