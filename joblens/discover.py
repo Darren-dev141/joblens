@@ -326,6 +326,23 @@ class Index:
                  result["outcome"], result.get("http_status"), job_count, result.get("error")))
 
 
+RETRY_429 = (1.5, 4.0)  # seconds to wait before each retry of a rate-limited (429) request
+
+
+def _get_retry(get, url, headers, data=None, sleep=time.sleep):
+    """One request, retried after a pause when the server answers 429 (honours a short Retry-After)."""
+    for wait in (0,) + RETRY_429:
+        if wait:
+            sleep(wait)
+        r = get(url, headers, data=data) if data is not None else get(url, headers)
+        if r.get("status") != 429:
+            return r
+        ra = (r.get("headers") or {}).get("retry-after")
+        if ra and ra.isdigit() and int(ra) > 10:
+            return r  # asked to wait longer than we are willing to block a sync
+    return r
+
+
 def _wd_body(offset):
     return {"appliedFacets": {}, "limit": PAGED_ATS["workday"], "offset": offset, "searchText": ""}
 
@@ -340,7 +357,7 @@ def fetch_board(board, state, get=http_get, content=False, force=False):
         if state.get("last_modified"):
             headers["If-Modified-Since"] = state["last_modified"]
     t0 = time.perf_counter()
-    r = get(url, headers, data=_wd_body(0)) if board["ats"] == "workday" else get(url, headers)
+    r = _get_retry(get, url, headers, _wd_body(0) if board["ats"] == "workday" else None)
     out = {"url": url, "http_status": r["status"], "headers": r["headers"], "rows": [],
            "ms": round((time.perf_counter() - t0) * 1000, 1), "bytes": len(r["body"] or b"")}
     if r["status"] == 304:
@@ -357,7 +374,7 @@ def fetch_board(board, state, get=http_get, content=False, force=False):
         page = 1
         while page < MAX_PAGES[board["ats"]] and page * size < total:
             purl = api_url(board["ats"], board["slug"], content, page)
-            pr = get(purl, {}, data=_wd_body(page * size)) if board["ats"] == "workday" else get(purl, {})
+            pr = _get_retry(get, purl, {}, _wd_body(page * size) if board["ats"] == "workday" else None)
             if pr["error"] or pr["status"] != 200:
                 return {**out, "outcome": "error", "error": f"page {page}: {pr['error'] or pr['status']}"}
             try:
