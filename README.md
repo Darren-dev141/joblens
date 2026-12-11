@@ -114,7 +114,7 @@ The dashboard above is unchanged. Alongside it, JobLens now ships a small Python
 | `CLOSED` / `EXPIRED` | page says filled/closed/expired, or ATS redirects to its closed-job error page | no |
 | `REDIRECTED_AWAY` | bounced to a generic careers index | no |
 | `BLOCKED` | 401/403/429 — cannot tell | no |
-| `UNVERIFIED` | 200 but no positive evidence (empty/JS shell, title mismatch) | no |
+| `UNVERIFIED` | 200 but no positive evidence (empty/JS shell, title mismatch, unlisted Ashby job) | no |
 | `ERROR` | network failure, 5xx, bad URL | no |
 
 A non-answer is never promoted to `LIVE`. The fetcher refuses non-http(s) and private/loopback targets (set `JOBLENS_ALLOW_PRIVATE=1` to allow them).
@@ -167,7 +167,7 @@ Known limits: a 200 page with the right words is evidence, not proof the apply f
 - `RELEASE-NOTES-v1.1.md` — provenance, classification detail, and the release gate the founding snapshot passed.
 - `RELEASE-NOTES-v1.2.md` — what changed in this update, where every number came from, and how the feed dataset was built.
 - `RELEASE-NOTES-v1.2.1.md` — the CSS-only visual polish pass; data and behavior unchanged.
-- `joblens/` — the pipeline: `liveness` (gate), `firecrawl` (adapter), `receipts` (hash chain), `ledger` (jobs.db), `preflight` (policy), `scorer` (coverage), `pipeline` (wrapper), `cli`, `mcp_server`; `tests/` — its offline unit tests; `.github/workflows/tests.yml` — CI.
+- `joblens/` — the pipeline: `liveness` (gate), `ashby` (public posting API verification for JS-shell Ashby pages), `firecrawl` (adapter), `receipts` (hash chain), `ledger` (jobs.db), `preflight` (policy), `scorer` (coverage), `pipeline` (wrapper), `cli`, `mcp_server`; `tests/` — its offline unit tests; `.github/workflows/tests.yml` — CI.
 - `LICENSE` — MIT.
 - `tools/build_feed_dataset.py` — the generator that converts a pipeline feed snapshot into the dashboard's feed dataset. Every field is copied or mechanically derived from the snapshot; nothing is hand-entered.
 
@@ -179,6 +179,8 @@ Known limits: a 200 page with the right words is evidence, not proof the apply f
 - The pipeline (the v2.0 toolkit plus the v2.1 ledger, pre-flight and scorer) is new; its tests are mocked/offline plus a local-HTTP smoke run, and it has not yet been run against a live local Fire-stack or a paid Firecrawl key. Pre-flight rules and requirement extraction are regex heuristics: JS-only pages arrive as `UNVERIFIED` unless rendered via Firecrawl, and unusual phrasing can slip past or over-trigger a rule, so read `PASS` as "no rule fired", not "safe to auto-apply". The older companion collector/classifier CLI (13/13 unit tests, headless-browser smoke) is still not part of this repo; the dashboard and its embedded datasets are the reviewed artifact — a second reviewer re-checked the founding data and executed the shipped app independently.
 
 - **v2.1.1 (December 11, 2026)** patched the four gaps a live 29-URL benchmark found in v2.1.0: requirement extraction leaking pay/EEO/form/blurb lines, pre-flight clearance wording and "N+ years in …" phrasing, scorer OR-groups and ambiguous words ("go"), and page metadata (placeholder/entity-laden titles, missing location). Each has offline regression tests in `tests/test_v211_*.py`. Extraction and pre-flight remain heuristics; see the benchmark before/after notes for measured numbers.
+
+- **v2.1.2 (December 11, 2026)** verifies Ashby job URLs (`jobs.ashbyhq.com/<org>/<job_id>`) against Ashby's public posting API (`https://api.ashbyhq.com/posting-api/job-board/<org>`) with the standard library only, so these JS shells no longer need Firecrawl or a browser: a listed job id is `LIVE` (title, location, work mode and description come from the JSON and go through the same pre-flight, extraction, scoring and receipts as Greenhouse/Lever), an absent id is `CLOSED`, an unknown board is `NOT_FOUND`, and API errors are never `LIVE`. A stored `CLOSED` is also no longer overwritten by a later network `ERROR`, `BLOCKED` or `UNVERIFIED`. Limits: Ashby's API has no company display name (the board slug is used as employer), unlisted jobs stay `UNVERIFIED`, and boards over 40 MB fall back to the page path.
 
 ## Skills demonstrated
 
