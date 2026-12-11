@@ -14,9 +14,10 @@ def mk():
 class CanonicalTests(unittest.TestCase):
     def test_variants_collapse(self):
         a = LG.canonical_url("https://www.Acme.test/jobs/1/?utm_source=x&gh_src=y#apply")
-        b = LG.canonical_url("http://acme.test/jobs/1")
+        b = LG.canonical_url("HTTPS://acme.test/jobs/1/")
         self.assertEqual(a, b)
         self.assertEqual(a, "https://acme.test/jobs/1")
+        self.assertEqual(LG.canonical_url("http://acme.test/jobs/1"), "http://acme.test/jobs/1")  # scheme kept
 
     def test_real_query_params_kept_and_sorted(self):
         self.assertEqual(LG.canonical_url("https://a.test/j?id=7&b=1"), LG.canonical_url("https://a.test/j?b=1&id=7"))
