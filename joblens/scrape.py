@@ -210,11 +210,13 @@ def _hn_parse(hit, q):
     text = _plain((hit.get("comment_text") or "").replace("<p>", "\n"))
     first = text.split("\n", 1)[0][:400]
     parts = [p.strip() for p in first.split("|") if p.strip()]
-    if len(parts) < 2:
+    if len(parts) < 2 or re.match(r"\s*seeking\b", parts[0], re.I):  # job seekers post in the thread too
         return None
     toks = _tokens(q)
     title = next((p for p in parts[1:] if all(t in p.lower() for t in toks)), None) or \
         next((p for p in parts[1:] if re.search(r"engineer|developer|scientist|designer|manager|analyst|lead", p, re.I)), parts[1])
+    if len(title) > 120 or len(parts[0]) > 80:  # free text, not a "Company | Role | Place" header
+        return None
     location = next((p for p in parts[1:] if p is not title and re.search(
         r"remote|onsite|on-site|hybrid|,|\b(?:sf|nyc|usa|us|uk|eu)\b", p, re.I)), "")
     return row(f"https://news.ycombinator.com/item?id={hit['objectID']}", title, re.sub(r"\(.*?\)", "", parts[0]).strip(),
