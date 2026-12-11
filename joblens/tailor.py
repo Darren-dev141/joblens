@@ -142,7 +142,7 @@ def brief_markdown(brief):
           f"- URL: {brief['url']}", f"- Ledger id: {brief['posting_id']} | status: {brief['status']}",
           f"- Coverage: {brief['coverage_score']} | counts: {json.dumps(brief['counts'])}",
           f"- Pre-flight: {brief['preflight']['verdict']}" +
-          (" (" + "; ".join(str(r) for r in brief['preflight']['reasons']) + ")" if brief['preflight']['reasons'] else ""), ""]
+          (" (" + "; ".join(_reason(r) for r in brief['preflight']['reasons']) + ")" if brief['preflight']['reasons'] else ""), ""]
     for k in (scorer.MATCHED, scorer.PARTIAL, scorer.MISSING):
         md.append(f"## {k.title()} ({len(brief['requirements'][k])})")
         md += [f"- {r['text']}" + (f"  _(need: {', '.join(r['missing_terms'])})_" if r["missing_terms"] else "")
@@ -250,12 +250,18 @@ def _receipt(log, posting, status, reason, payload, now):
                       content_hash=hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest())
 
 
+def _reason(r):
+    if isinstance(r, dict):
+        return f"{r.get('rule', '?')}: {r.get('detail') or r.get('evidence') or ''}".strip()
+    return str(r)
+
+
 def gate(led, posting, lane=None):
     reasons = []
     if posting["status"] != "LIVE":
         reasons.append(f"status {posting['status']} (only verified LIVE postings may be prepared)")
     if posting.get("preflight_verdict") == "HARD_STOP":
-        reasons.append("pre-flight HARD_STOP: " + "; ".join(str(r) for r in ((posting.get("raw") or {}).get("preflight_reasons") or [])))
+        reasons.append("pre-flight HARD_STOP: " + "; ".join(_reason(r) for r in ((posting.get("raw") or {}).get("preflight_reasons") or [])))
     if led.is_handled(posting["id"], lane):
         sts = sorted({a["status"] for a in led.applications_for(posting["id"]) if a["status"] not in ledger_mod.OPEN_STATES})
         reasons.append(f"already handled ({', '.join(sts)})")
