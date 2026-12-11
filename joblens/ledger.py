@@ -166,6 +166,13 @@ class Ledger:
             # A failed or inconclusive re-check is not evidence the role reopened: keep the known-closed
             # state (and its stored evidence); only a fresh explicit LIVE/NOT_FOUND/... answer replaces it.
             status, raw_json, verified = None, None, False
+        elif status in NON_ANSWER_STATUSES and raw is not None and row["raw_json"]:
+            # A failed check must not wipe what a good check stored (posting text, pre-flight reasons, ...):
+            # keep the old evidence and only overlay the new reason / receipt.
+            try:
+                raw_json = json.dumps({**json.loads(row["raw_json"]), **raw}, sort_keys=True)
+            except ValueError:
+                pass
         merged = {k: (v if v is not None else row[k]) for k, v in dict(
             employer=employer, title=title, location=location, work_mode=work_mode, ats_type=ats_type,
             status=status, preflight_verdict=preflight_verdict, coverage_score=coverage_score,
