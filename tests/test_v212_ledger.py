@@ -38,6 +38,17 @@ class LedgerStickyTests(unittest.TestCase):
         self.led.upsert_posting(self.url, status="NOT_FOUND")
         self.assertEqual(self.status(), "NOT_FOUND")
 
+    def test_error_on_a_live_row_keeps_the_stored_posting_text(self):
+        self.led.upsert_posting(self.url, status="LIVE", verified=True, raw={"text": "stored posting text", "live_reason": "ok"})
+        self.led.upsert_posting(self.url, status="ERROR", verified=True, raw={"live_reason": "timeout"})
+        raw = self.led.get_posting(self.url)["raw"]
+        self.assertEqual((raw["text"], raw["live_reason"]), ("stored posting text", "timeout"))
+
+    def test_definite_answers_replace_the_stored_evidence(self):
+        self.led.upsert_posting(self.url, status="LIVE", raw={"text": "stored posting text", "live_reason": "ok"})
+        self.led.upsert_posting(self.url, status="NOT_FOUND", raw={"live_reason": "HTTP 404"})
+        self.assertEqual(self.led.get_posting(self.url)["raw"], {"live_reason": "HTTP 404"})
+
     def test_live_can_still_become_error(self):
         self.led.upsert_posting(self.url, status="LIVE")
         self.led.upsert_posting(self.url, status="ERROR")
