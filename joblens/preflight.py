@@ -33,11 +33,22 @@ _NEGATED_CLEARANCE = re.compile(r"\b(no|not|without)\b[^.\n]{0,25}\bclearance\b"
 _CLEARANCE = re.compile(
     r"security clearance|secret clearance|top[- ]secret|\bts/sci\b|public trust|\bpolygraph\b|"
     r"\bactive (?:dod |u\.?s\.? )?clearance|clearance (?:is )?required|\bdod clearance\b|\bability to obtain (?:a )?clearance", re.I)
+_RANGE = r"(?:\s*(?:-|–|to)\s*\d{1,2}\s*\+?)?"
 _YEARS_PATTERNS = (
-    re.compile(r"(\d{1,2})\s*\+?\s*(?:(?:-|–|to)\s*\d{1,2}\s*)?(?:years?|yrs?)\b(?:\s+of)?[^.\n]{0,50}?\bexperience", re.I),
+    # "5+ years of professional software experience", "3-5 years' relevant experience"
+    re.compile(r"(?<![\d–-])(\d{1,2})\s*\+?" + _RANGE + r"\s*(?:years?|yrs?)\b(?:\s+of)?[^.\n]{0,50}?\bexperience", re.I),
     re.compile(r"(?:minimum(?: of)?|at least|min\.?)\s*(\d{1,2})\s*\+?\s*(?:years?|yrs?)\b", re.I),
+    # "6+ years in combined hardware/software verification", "4 years of Python" (no 'experience' needed)
+    re.compile(r"(?<![\d–-])(\d{1,2})\s*\+" + _RANGE + r"\s*(?:years?|yrs?)\b", re.I),
+    re.compile(r"(?<![\d–-])(\d{1,2})" + _RANGE + r"\s*(?:years?|yrs?)\s+(?:of|in|working|with|as|building|managing|leading|developing|designing|using)\b", re.I),
 )
-_SOFT = re.compile(r"preferred|nice to have|a plus|bonus|desired|ideally", re.I)
+# "10+ years in business", "for over 20 years", "18 years of age": about the company or a person, not the candidate
+_NOT_CANDIDATE_YEARS = re.compile(
+    r"(?:years?|yrs?)\s+(?:in\s+business|of\s+(?:age|history|operations?|innovation|growth|success|service|leadership|combined)\b|old|ago|since)|"
+    r"\b(?:founded|since|for\s+(?:over|more\s+than|nearly|almost)|in\s+the\s+last|over\s+the\s+(?:last|past)|"
+    r"anniversary|history\s+of\s+(?:over|more))\b", re.I)
+_SOFT = re.compile(r"preferred|preferably|prefer\b|nice[- ]to[- ]have|a plus|bonus|desired?|desirable|ideally|beneficial|"
+                   r"helpful|not (?:required|necessary|needed)|optional|an advantage|advantageous|is a plus|extra credit", re.I)
 _ATTEST = (
     ("attests_license", re.compile(r"(?:attest|certify)[^.\n]{0,40}\b(?:licen[sc]e|licensed|certified|certification)\b", re.I)),
     ("attests_citizenship", re.compile(r"(?:attest|certify|affirm)[^.\n]{0,40}\b(?:citizen|citizenship|work authorization)\b", re.I)),
@@ -87,19 +98,45 @@ def detect_work_mode(text, explicit=None):
     return None
 
 
+def _sentence(text, start, end):
+    """The line (or, for long flattened text, the sentence) containing text[start:end]."""
+    ls = text.rfind("\n", 0, start) + 1
+    le = text.find("\n", end)
+    le = len(text) if le < 0 else le
+    line = text[ls:le]
+    if len(line) <= 400:
+        return line
+    a = max((text.rfind(d, ls, start) for d in (". ", "! ", "? ")), default=-1)
+    a = ls if a < 0 else a + 2
+    b = min([i for i in (text.find(d, end, le) for d in (". ", "! ", "? ")) if i >= 0] or [le])
+    return text[a:b + 1]
+
+
 def min_years_required(text):
-    """Largest *required* minimum years of experience mentioned; (years, snippet) or (None, None)."""
+    """Largest *required* minimum years of experience mentioned; (years, snippet) or (None, None).
+    Ignores preferred/optional phrasing and years that describe the company or a person's age."""
     best = (None, None)
     for pat in _YEARS_PATTERNS:
         for m in pat.finditer(text or ""):
-            start = max(0, m.start() - 60)
-            window = (text[start:m.end() + 40])
-            if _SOFT.search(window):
+            sent = _sentence(text, m.start(), m.end())
+            near = text[max(0, m.start() - 60):m.end() + 40]
+            if _SOFT.search(near) or _NOT_CANDIDATE_YEARS.search(sent[max(0, sent.find(m.group(0)) - 40):sent.find(m.group(0)) + len(m.group(0)) + 40]):
                 continue
-            n = int(m.group(1))
-            if best[0] is None or n > best[0]:
-                best = (n, m.group(0).strip())
+            lower = int(m.group(1))
+            if best[0] is None or lower > best[0]:
+                best = (lower, m.group(0).strip())
     return best
+
+
+def clearance_hits(text):
+    """[(snippet, optional)] for each clearance mention; optional=True when its sentence says
+    preferred / beneficial / not required / no clearance needed."""
+    hits = []
+    for m in _CLEARANCE.finditer(text or ""):
+        sent = _sentence(text, m.start(), m.end())
+        optional = bool(_SOFT.search(sent) or _NEGATED_CLEARANCE.search(sent))
+        hits.append((m.group(0), optional))
+    return hits
 
 
 def evaluate(url, text, policy=None, title=None, work_mode=None):
@@ -120,9 +157,13 @@ def evaluate(url, text, policy=None, title=None, work_mode=None):
     if len(text.strip()) < 100:
         add("no_posting_text", MANUAL_REVIEW, "too little posting text to evaluate text rules")
     else:
-        if policy["block_clearance"] and _CLEARANCE.search(text) and not _NEGATED_CLEARANCE.search(text):
-            m = _CLEARANCE.search(text)
-            add("clearance", HARD_STOP, "posting mentions a security clearance requirement", m.group(0))
+        if policy["block_clearance"]:
+            hits = clearance_hits(text)
+            required = [h for h in hits if not h[1]]
+            if required:
+                add("clearance", HARD_STOP, "posting mentions a security clearance requirement", required[0][0])
+            elif hits:
+                add("clearance_optional", "INFO", "clearance mentioned only as preferred / not required (not a stop)", hits[0][0])
         cap = policy["max_min_years_experience"]
         years, snip = min_years_required(text)
         if cap is not None and years is not None and years > cap:
