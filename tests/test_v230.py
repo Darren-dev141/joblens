@@ -113,10 +113,21 @@ class AtsAdapterTests(unittest.TestCase):
         self.assertEqual(discover.search(self.ix, "analyst", ats="workday")["hits"][0]["location"], "Baltimore, MD")
 
     def test_page_error_is_a_board_error_not_partial_data(self):
-        get = Router({"myworkdayjobs.com": lambda u, h, d: ok(WD_PAGE(0, 20, 45)) if d["offset"] == 0 else fail(429)})
+        get = Router({"myworkdayjobs.com": lambda u, h, d: ok(WD_PAGE(0, 20, 45)) if d["offset"] == 0 else fail(500)})
         r = discover.sync(self.ix, [{"ats": "workday", "slug": "acme.wd5/Careers"}], get=get)
         self.assertEqual(r["outcomes"], {"error": 1})
         self.assertEqual(self.ix.stats()["roles_total"], 0)
+
+    def test_429_is_retried_then_reported(self):
+        seq = iter([fail(429), ok(WD_PAGE(0, 5, 5))])
+        get = Router({"myworkdayjobs.com": lambda u, h, d: next(seq)})
+        with mock.patch.object(discover, "RETRY_429", (0, 0)):
+            r = discover.sync(self.ix, [{"ats": "workday", "slug": "acme.wd5/Careers"}], get=get)
+            self.assertEqual((r["outcomes"], r["roles_written"]), ({"updated": 1}, 5))
+            always = Router({"myworkdayjobs.com": fail(429)})
+            r = discover.sync(self.ix, [{"ats": "workday", "slug": "other.wd5/Careers"}], get=always)
+        self.assertEqual(r["outcomes"], {"error": 1})
+        self.assertEqual(len(always.calls), 3)
 
     def test_recruitee_and_workable_sync(self):
         get = Router({"recruitee.com": ok(RECRUITEE), "workable.com": ok(WORKABLE)})
