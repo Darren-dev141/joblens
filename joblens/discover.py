@@ -1,4 +1,4 @@
-"""Discovery: sync public Greenhouse / Lever / Ashby job boards into a local SQLite FTS5 index (stdlib only).
+"""Discovery: sync public Greenhouse / Lever / Ashby / SmartRecruiters / Recruitee / Workable / Workday job boards into a local SQLite FTS5 index (stdlib only).
 
 * Boards are fetched concurrently (bounded pool + per-host cap) with conditional requests: the stored
   ETag goes out as If-None-Match and Last-Modified as If-Modified-Since, so a warm sync of an unchanged
@@ -25,7 +25,12 @@ from datetime import datetime, timezone
 
 from . import concurrency, ledger as ledger_mod, liveness
 
-SUPPORTED_ATS = ("greenhouse", "lever", "ashby")
+SUPPORTED_ATS = ("greenhouse", "lever", "ashby", "smartrecruiters", "recruitee", "workable", "workday")
+PAGED_ATS = {"smartrecruiters": 100, "workday": 20}  # page size; other boards answer in one response
+MAX_PAGES = {"smartrecruiters": 20, "workday": 50}  # caps: 2,000 / 1,000 roles per board
+_SLUG_RE = {"recruitee": re.compile(r"[a-z0-9][a-z0-9-]{0,62}"),
+            "workday": re.compile(r"[a-z0-9][a-z0-9-]{0,62}(?:\.wd\d{1,3})?/[A-Za-z0-9_-]{1,100}")}
+_DEFAULT_SLUG = re.compile(r"[A-Za-z0-9._-]{1,100}")
 DEFAULT_INDEX = "discover.db"
 USER_AGENT = "JobLens-discover/2.2 (+https://github.com/Darren-dev141/joblens)"
 SNIPPET_CHARS = 280
@@ -76,7 +81,9 @@ def _norm_board(b):
         b = {"ats": ats, "slug": slug}
     ats = (b.get("ats") or "").strip().lower()
     slug = (b.get("slug") or b.get("token") or b.get("board") or "").strip()
-    if ats not in SUPPORTED_ATS or not slug or not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", slug):
+    if ats == "recruitee":
+        slug = slug.lower()
+    if ats not in SUPPORTED_ATS or not slug or ".." in slug or not _SLUG_RE.get(ats, _DEFAULT_SLUG).fullmatch(slug):
         return None
     return {"ats": ats, "slug": slug, "company": (b.get("company") or b.get("name") or "").strip() or None}
 
@@ -104,14 +111,30 @@ def load_boards(spec):
     return out
 
 
-def api_url(ats, slug, content=False):
+def api_url(ats, slug, content=False, page=0):
     if ats == "greenhouse":
         return f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs" + ("?content=true" if content else "")
     if ats == "lever":
         return f"https://api.lever.co/v0/postings/{slug}?mode=json"
     if ats == "ashby":
         return f"https://api.ashbyhq.com/posting-api/job-board/{slug}"
+    if ats == "smartrecruiters":
+        return f"https://api.smartrecruiters.com/v1/companies/{slug}/postings?limit={PAGED_ATS[ats]}&offset={page * PAGED_ATS[ats]}"
+    if ats == "recruitee":
+        return f"https://{slug}.recruitee.com/api/offers/"
+    if ats == "workable":
+        return f"https://apply.workable.com/api/v1/widget/accounts/{slug}"
+    if ats == "workday":
+        host, tenant, site = workday_parts(slug)
+        return f"https://{host}/wday/cxs/{tenant}/{site}/jobs"
     raise ValueError(f"unsupported ats {ats!r}")
+
+
+def workday_parts(slug):
+    """'nvidia.wd5/NVIDIAExternalCareerSite' -> (host, tenant, site)."""
+    hostpart, _, site = slug.partition("/")
+    tenant = hostpart.split(".")[0]
+    return f"{hostpart}.myworkdayjobs.com", tenant, site
 
 
 # ---------------------------------------------------------------- parsing
@@ -165,18 +188,58 @@ def parse_board(ats, slug, payload, company=None):
                          "location": j.get("location") or "", "url": j.get("jobUrl"),
                          "snippet": _snippet(j.get("descriptionPlain") or j.get("descriptionHtml")),
                          "updated_at": j.get("publishedAt")})
+    elif ats == "smartrecruiters":
+        for j in (payload or {}).get("content") or []:
+            loc = j.get("location") or {}
+            where = loc.get("fullLocation") or ", ".join(x for x in (loc.get("city"), loc.get("region"), loc.get("country")) if x)
+            if loc.get("remote"):
+                where = (where + " (Remote)").strip()
+            rows.append({"job_id": str(j.get("id")), "title": j.get("name"),
+                         "employer": (j.get("company") or {}).get("name") or employer, "location": _WS.sub(" ", where.replace(", ,", ",")),
+                         "url": f"https://jobs.smartrecruiters.com/{slug}/{j.get('id')}", "snippet": "",
+                         "updated_at": j.get("releasedDate")})
+    elif ats == "recruitee":
+        for j in (payload or {}).get("offers") or []:
+            if j.get("status") not in (None, "published"):
+                continue
+            rows.append({"job_id": str(j.get("id")), "title": j.get("title"), "employer": j.get("company_name") or employer,
+                         "location": j.get("location") or ", ".join(x for x in (j.get("city"), j.get("country")) if x),
+                         "url": j.get("careers_url"), "snippet": _snippet(j.get("description")),
+                         "updated_at": j.get("published_at") or j.get("updated_at")})
+    elif ats == "workable":
+        emp = (payload or {}).get("name") or employer
+        for j in (payload or {}).get("jobs") or []:
+            where = ", ".join(x for x in (j.get("city"), j.get("state"), j.get("country")) if x)
+            if j.get("telecommuting"):
+                where = (where + " (Remote)").strip()
+            rows.append({"job_id": str(j.get("shortcode")), "title": j.get("title"), "employer": emp, "location": where,
+                         "url": j.get("url") or f"https://apply.workable.com/j/{j.get('shortcode')}", "snippet": "",
+                         "updated_at": j.get("published_on") or j.get("created_at")})
+    elif ats == "workday":
+        host, _, site = workday_parts(slug)
+        for j in (payload or {}).get("jobPostings") or []:
+            path = j.get("externalPath")
+            if not path:
+                continue
+            rows.append({"job_id": path, "title": j.get("title"), "employer": employer,
+                         "location": j.get("locationsText") or "", "url": f"https://{host}/{site}{path}",
+                         "snippet": "", "updated_at": j.get("postedOn")})
     return [r for r in rows if r["job_id"] not in (None, "None") and r["title"] and r["url"]]
 
 
 # ---------------------------------------------------------------- HTTP
 
-def http_get(url, headers=None, timeout=20, max_bytes=liveness.MAX_JSON_BYTES):
-    """GET with conditional headers. Returns {status, headers, body, error}; 304 is a normal answer."""
+def http_get(url, headers=None, timeout=20, max_bytes=liveness.MAX_JSON_BYTES, data=None):
+    """GET (or POST when `data` is given) with conditional headers. Returns {status, headers, body, error};
+    304 is a normal answer."""
     problem = liveness.check_url_safe(url)
     if problem:
         return {"status": None, "headers": {}, "body": b"", "error": problem}
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json",
-                                               "Accept-Encoding": "gzip, deflate", **(headers or {})})
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json", "Accept-Encoding": "gzip, deflate", **(headers or {})}
+    if data is not None:
+        hdrs["Content-Type"] = "application/json"
+        data = json.dumps(data).encode()
+    req = urllib.request.Request(url, headers=hdrs, data=data, method="POST" if data is not None else "GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             body = r.read(max_bytes + 1)
@@ -263,6 +326,10 @@ class Index:
                  result["outcome"], result.get("http_status"), job_count, result.get("error")))
 
 
+def _wd_body(offset):
+    return {"appliedFacets": {}, "limit": PAGED_ATS["workday"], "offset": offset, "searchText": ""}
+
+
 def fetch_board(board, state, get=http_get, content=False, force=False):
     """Fetch + parse one board (runs in a worker thread; touches no database)."""
     url = api_url(board["ats"], board["slug"], content)
@@ -273,22 +340,46 @@ def fetch_board(board, state, get=http_get, content=False, force=False):
         if state.get("last_modified"):
             headers["If-Modified-Since"] = state["last_modified"]
     t0 = time.perf_counter()
-    r = get(url, headers)
+    r = get(url, headers, data=_wd_body(0)) if board["ats"] == "workday" else get(url, headers)
     out = {"url": url, "http_status": r["status"], "headers": r["headers"], "rows": [],
            "ms": round((time.perf_counter() - t0) * 1000, 1), "bytes": len(r["body"] or b"")}
     if r["status"] == 304:
         return {**out, "outcome": "not_modified"}
     if r["error"] or r["status"] != 200:
         return {**out, "outcome": "error", "error": r["error"] or f"HTTP {r['status']}"}
-    sha = hashlib.sha256(r["body"]).hexdigest()
-    if not force and state.get("body_sha") == sha:
-        return {**out, "outcome": "unchanged_hash", "body_sha": sha}
     try:
         payload = json.loads(r["body"])
     except ValueError as e:
         return {**out, "outcome": "error", "error": f"bad json: {e}"}
-    rows = parse_board(board["ats"], board["slug"], payload, board.get("company"))
-    return {**out, "outcome": "updated", "rows": rows, "body_sha": sha}
+    bodies, rows = [r["body"]], parse_board(board["ats"], board["slug"], payload, board.get("company"))
+    if board["ats"] in PAGED_ATS:  # follow pages (sequentially: one board, one host)
+        size, total = PAGED_ATS[board["ats"]], payload.get("totalFound", payload.get("total")) or 0
+        page = 1
+        while page < MAX_PAGES[board["ats"]] and page * size < total:
+            purl = api_url(board["ats"], board["slug"], content, page)
+            pr = get(purl, {}, data=_wd_body(page * size)) if board["ats"] == "workday" else get(purl, {})
+            if pr["error"] or pr["status"] != 200:
+                return {**out, "outcome": "error", "error": f"page {page}: {pr['error'] or pr['status']}"}
+            try:
+                more = parse_board(board["ats"], board["slug"], json.loads(pr["body"]), board.get("company"))
+            except ValueError as e:
+                return {**out, "outcome": "error", "error": f"page {page}: bad json: {e}"}
+            if not more:
+                break
+            bodies.append(pr["body"])
+            out["bytes"] += len(pr["body"])
+            rows += more
+            page += 1
+        out["pages"] = page
+    sha = hashlib.sha256(b"".join(bodies)).hexdigest()
+    if not force and state.get("body_sha") == sha:
+        return {**out, "outcome": "unchanged_hash", "body_sha": sha}
+    seen, uniq = set(), []
+    for row in rows:
+        if row["job_id"] not in seen:
+            seen.add(row["job_id"])
+            uniq.append(row)
+    return {**out, "outcome": "updated", "rows": uniq, "body_sha": sha}
 
 
 def sync(index, boards, *, workers=24, per_host=8, content=False, force=False, get=http_get, now=None):

@@ -1,7 +1,7 @@
 """Built-in starter registry: a small, hand-picked set of public tech / AI job boards.
 
 Each entry is a public board API slug (no keys). Validated live on 2026-12-11 (every board answered 200
-with at least one listed role). Bring a bigger list with `joblens discover --boards <file.json|file.csv>`.
+with at least one listed role). v2.3 adds SmartRecruiters, Recruitee, Workable and Workday boards. Bring a bigger list with `joblens discover --boards <file.json|file.csv>`.
 """
 STARTER_BOARDS = [
     # Greenhouse  (boards-api.greenhouse.io/v1/boards/<slug>/jobs)
@@ -56,4 +56,21 @@ STARTER_BOARDS = [
     {"ats": "ashby", "slug": "ramp", "company": "Ramp"},
     {"ats": "ashby", "slug": "replit", "company": "Replit"},
     {"ats": "ashby", "slug": "supabase", "company": "Supabase"},
+    # SmartRecruiters  (api.smartrecruiters.com/v1/companies/<slug>/postings, paged by 100)
+    {"ats": "smartrecruiters", "slug": "canva", "company": "Canva"},
+    {"ats": "smartrecruiters", "slug": "deliveryhero", "company": "Delivery Hero"},
+    {"ats": "smartrecruiters", "slug": "grab", "company": "Grab"},
+    {"ats": "smartrecruiters", "slug": "ubisoft2", "company": "Ubisoft"},
+    {"ats": "smartrecruiters", "slug": "wise", "company": "Wise"},
+    # Recruitee  (<slug>.recruitee.com/api/offers/)
+    {"ats": "recruitee", "slug": "bunq", "company": "bunq"},
+    {"ats": "recruitee", "slug": "channable", "company": "Channable"},
+    {"ats": "recruitee", "slug": "mayflower", "company": "Mayflower"},
+    # Workable  (apply.workable.com/api/v1/widget/accounts/<slug>)
+    {"ats": "workable", "slug": "blueground", "company": "Blueground"},
+    {"ats": "workable", "slug": "huggingface", "company": "Hugging Face"},
+    {"ats": "workable", "slug": "mito", "company": "Mito"},
+    # Workday  (<tenant>.wdN.myworkdayjobs.com/wday/cxs/<tenant>/<site>/jobs, POST, paged by 20)
+    {"ats": "workday", "slug": "capitalone.wd12/Capital_One", "company": "Capital One"},
+    {"ats": "workday", "slug": "salesforce.wd12/External_Career_Site", "company": "Salesforce"},
 ]
