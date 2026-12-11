@@ -1,7 +1,7 @@
 """JobLens command line: one surface over the whole pipeline.
 
-  init, ingest, search, check, preflight, score, applied, lane, export-feed,
-  export-digest, status, verify-receipts, mcp
+  init, ingest, check, discover, search, tailor, prep-apply, preflight, score, applied, lane,
+  export-feed, export-digest, status, verify-receipts, mcp
 
 Settings precedence: flag > env (JOBLENS_DB / JOBLENS_RECEIPTS) > joblens.json > default.
 """
@@ -10,7 +10,7 @@ import json
 import os
 import sys
 
-from . import ledger as ledger_mod, pipeline, preflight, receipts, scorer
+from . import concurrency, discover, ledger as ledger_mod, pipeline, preflight, receipts, scorer, tailor
 
 
 def _settings(a):
@@ -18,6 +18,22 @@ def _settings(a):
     db = getattr(a, "db", None) or os.environ.get("JOBLENS_DB") or cfg.get("db") or pipeline.DEFAULT_DB
     rcp = getattr(a, "receipts", None) or os.environ.get("JOBLENS_RECEIPTS") or cfg.get("receipts") or pipeline.DEFAULT_RECEIPTS
     return cfg, db, rcp
+
+
+def _index_path(a, cfg):
+    return getattr(a, "index", None) or os.environ.get("JOBLENS_INDEX") or cfg.get("index") or discover.DEFAULT_INDEX
+
+
+def _workers(p, default=concurrency.DEFAULT_WORKERS, per_host=concurrency.DEFAULT_PER_HOST):
+    p.add_argument("--workers", type=int, default=default, help=f"concurrent fetches (default {default}; 1 = sequential)")
+    p.add_argument("--per-host", type=int, default=per_host, help=f"max concurrent requests per host (default {per_host})")
+
+
+def _write_pair(out, md, obj):
+    with open(out + ".md", "w", encoding="utf-8") as f:
+        f.write(md)
+    with open(out + ".json", "w", encoding="utf-8") as f:
+        json.dump(obj, f, indent=1)
 
 
 def _policy(a, cfg, lane_filters=None):
@@ -51,21 +67,50 @@ def build_parser():
     g.add_argument("--limit", type=int, default=10)
     g.add_argument("--profile", help="candidate profile JSON for coverage scoring")
     g.add_argument("--policy", help="pre-flight policy JSON")
+    _workers(g)
 
     c = sub.add_parser("check", help="live-gate one or more posting URLs (no ledger)")
     c.add_argument("urls", nargs="+")
     c.add_argument("--title", help="expected job title (must appear on the page)")
     c.add_argument("--receipts", default=argparse.SUPPRESS, help=argparse.SUPPRESS)  # v2.0 position, still accepted
+    _workers(c)
 
-    s = sub.add_parser("search", help="Firecrawl search, then live-gate every hit (add --ledger to record in jobs.db)")
+    d = sub.add_parser("discover", help="sync public Greenhouse/Lever/Ashby boards into the local FTS5 index")
+    d.add_argument("--boards", default="builtin", help="'builtin' or a JSON / CSV board list (ats, slug[, company])")
+    d.add_argument("--index", help="index path (default discover.db; env JOBLENS_INDEX)")
+    d.add_argument("--content", action="store_true", help="also fetch Greenhouse descriptions (slower, richer snippets)")
+    d.add_argument("--force", action="store_true", help="ignore ETag / Last-Modified / body hash and re-download")
+    _workers(d, default=24, per_host=8)
+
+    s = sub.add_parser("search", help="search the local discovery index (--web: Firecrawl web search + live gate)")
     s.add_argument("query")
     s.add_argument("--limit", type=int, default=10)
-    s.add_argument("--out", help="write a live-only feed JSON here")
+    s.add_argument("--out", help="write the result JSON (or, with --web, a live-only feed) here")
     s.add_argument("--receipts", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
-    s.add_argument("--ledger", action="store_true", help="run through the full ledger-backed pipeline instead")
+    s.add_argument("--web", action="store_true", help="v2.1 behaviour: Firecrawl web search, then live-gate every hit")
+    s.add_argument("--ledger", action="store_true", help="with --web: run hits through the full ledger pipeline")
+    s.add_argument("--index", help="discovery index path (default discover.db; env JOBLENS_INDEX)")
+    s.add_argument("--ats", choices=discover.SUPPORTED_ATS)
+    s.add_argument("--include-applied", action="store_true", help="keep postings the ledger says you applied to")
+    s.add_argument("--apply-preflight", action="store_true",
+                   help="send the hits through ingest: live gate, dedup, applied-skip, pre-flight, score, ledger")
     s.add_argument("--lane")
     s.add_argument("--profile")
     s.add_argument("--policy")
+    _workers(s)
+
+    t = sub.add_parser("tailor", help="Tailoring Brief (Markdown + JSON) for a verified LIVE ledger posting")
+    t.add_argument("job_id")
+    t.add_argument("--profile", required=True, help="profile JSON (skills/tools/years + projects/experience bullets)")
+    t.add_argument("--export-prompt", action="store_true", help="include a copy-ready LLM prompt block")
+    t.add_argument("--out", help="write <out>.md and <out>.json")
+
+    pa = sub.add_parser("prep-apply", help="ATS Application-Fill Packet; refuses non-LIVE / HARD_STOP / applied; never submits")
+    pa.add_argument("job_id")
+    pa.add_argument("--profile", required=True)
+    pa.add_argument("--force", action="store_true", help="prepare anyway (the override is recorded in the receipt)")
+    pa.add_argument("--lane", default="")
+    pa.add_argument("--out", help="write <out>.md and <out>.json")
 
     f = sub.add_parser("preflight", help="evaluate a ledger id or URL against the hard-stop policy")
     f.add_argument("target")
@@ -128,12 +173,25 @@ def main(argv=None):
         log = receipts.ReceiptLog(rcp)
         fetcher, _ = pipeline.make_fetcher()
         worst = 0
-        for url in a.urls:
-            verdict, rc = pipeline.verify_url(url, fetcher=fetcher, receipts=log, source="cli", expected_title=a.title)
+        verdicts = concurrency.classify_many(a.urls, fetcher=fetcher, workers=a.workers, per_host=a.per_host,
+                                             expected_title=a.title)
+        for url, pre in zip(a.urls, verdicts):  # receipts written in input order
+            verdict, rc = pipeline.verify_url(url, receipts=log, source="cli", expected_title=a.title, verdict=pre)
             print(json.dumps({"url": url, "status": verdict.status, "reason": verdict.reason,
                               "receipt_hash": rc["receipt_hash"]}))
             worst = worst or (0 if verdict.live else 2)
         return worst
+    if a.cmd == "discover":
+        ix = discover.Index(_index_path(a, cfg))
+        try:
+            res = discover.sync(ix, discover.load_boards(a.boards), workers=a.workers, per_host=a.per_host,
+                                content=a.content, force=a.force)
+        finally:
+            ix.close()
+        _emit(res)
+        return 0 if res["error_count"] < res["boards"] or not res["boards"] else 6
+    if a.cmd == "search" and not a.web:
+        return _local_search(a, cfg, db, rcp)
     if a.cmd == "search" and not a.ledger:
         log = receipts.ReceiptLog(rcp)
         try:
@@ -156,6 +214,39 @@ def main(argv=None):
         led.close()
 
 
+def _local_search(a, cfg, db, rcp):
+    ix_path = _index_path(a, cfg)
+    if not os.path.exists(ix_path):
+        print(f"error: no discovery index at {ix_path}; run `joblens discover` first", file=sys.stderr)
+        return 3
+    ix = discover.Index(ix_path)
+    led = ledger_mod.Ledger(db) if (os.path.exists(db) or a.apply_preflight) else None
+    try:
+        res = discover.search(ix, a.query, limit=a.limit, ats=a.ats, led=led, lane=a.lane,
+                              include_handled=a.include_applied)
+        if a.apply_preflight:
+            lane_row = led.get_lane(a.lane) if a.lane else None
+            filters = (lane_row or {}).get("filters", {})
+            prof = a.profile or filters.get("profile")
+            fetcher, _ = pipeline.make_fetcher()
+            res["ingest"] = pipeline.ingest(led, discover.to_candidates(res["hits"]), lane=a.lane,
+                                            policy=_policy(a, cfg, filters), profile=scorer.load_profile(prof) if prof else None,
+                                            fetcher=fetcher, receipts=receipts.ReceiptLog(rcp), workers=a.workers,
+                                            per_host=a.per_host, params={"discover_query": a.query, "lane": a.lane})
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 3
+    finally:
+        ix.close()
+        if led:
+            led.close()
+    if a.out:
+        with open(a.out, "w", encoding="utf-8") as f:
+            json.dump(res, f, indent=1)
+    _emit(res)
+    return 0
+
+
 def _ledger_cmd(a, cfg, led, rcp):
     log = receipts.ReceiptLog(rcp)
     if a.cmd in ("ingest", "search"):
@@ -175,7 +266,8 @@ def _ledger_cmd(a, cfg, led, rcp):
         cands = pipeline.collect_candidates(queries=queries, urls=getattr(a, "url", []), files=getattr(a, "file", []),
                                             client=client, limit=a.limit)
         res = pipeline.ingest(led, cands, lane=lane, policy=_policy(a, cfg, filters), profile=profile,
-                              fetcher=fetcher, receipts=log, params={"queries": queries, "lane": lane})
+                              fetcher=fetcher, receipts=log, params={"queries": queries, "lane": lane},
+                              workers=a.workers, per_host=a.per_host)
         _emit(res)
         return 0
     if a.cmd == "preflight":
@@ -183,6 +275,27 @@ def _ledger_cmd(a, cfg, led, rcp):
         res = pipeline.preflight_target(led, a.target, policy=_policy(a, cfg), fetcher=fetcher, receipts=log)
         _emit(res)
         return {"PASS": 0, "MANUAL_REVIEW": 4}.get(res["verdict"], 5)
+    if a.cmd == "tailor":
+        brief = tailor.tailor(led, a.job_id, scorer.load_profile(a.profile), export_prompt=a.export_prompt)
+        if a.out:
+            _write_pair(a.out, tailor.brief_markdown(brief), brief)
+            _emit({"out": [a.out + ".md", a.out + ".json"], "posting_id": brief["posting_id"],
+                   "coverage_score": brief["coverage_score"], "keyword_gaps": [g["term"] for g in brief["keyword_gaps"][:10]]})
+        else:
+            print(tailor.brief_markdown(brief), end="")
+        return 0
+    if a.cmd == "prep-apply":
+        try:
+            pk = tailor.prep_apply(led, a.job_id, scorer.load_profile(a.profile), receipts=log, force=a.force, lane=a.lane)
+        except tailor.PrepApplyRefused as e:
+            print(json.dumps({"refused": True, "reasons": e.reasons,
+                              "receipt_hash": e.receipt["receipt_hash"] if e.receipt else None,
+                              "hint": "pass --force to prepare anyway (recorded)"}), file=sys.stderr)
+            return 7
+        if a.out:
+            _write_pair(a.out, tailor.packet_markdown(pk), pk)
+        _emit(pk)
+        return 0
     if a.cmd == "score":
         _emit(pipeline.score_target(led, a.posting_id, scorer.load_profile(a.profile)))
         return 0

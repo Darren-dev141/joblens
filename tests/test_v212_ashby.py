@@ -240,9 +240,9 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(self.led.get_posting(URL)["status"], "LIVE")
 
     def test_mcp_server_reports_the_package_version(self):
-        self.assertEqual(__version__, "2.1.2")
+        self.assertEqual(__version__, "2.2.0")
         r = mcp_server.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
-        self.assertEqual(r["result"]["serverInfo"], {"name": "joblens", "version": "2.1.2"})
+        self.assertEqual(r["result"]["serverInfo"], {"name": "joblens", "version": "2.2.0"})
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
