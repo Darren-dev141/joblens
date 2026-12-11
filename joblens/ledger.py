@@ -76,7 +76,7 @@ def canonical_url(url):
     query = [(k, v) for k, v in urllib.parse.parse_qsl(p.query, keep_blank_values=True) if not _TRACKING.match(k)]
     query.sort()
     path = re.sub(r"/+$", "", p.path) or ""
-    return urllib.parse.urlunparse(("https", host + port, path, "", urllib.parse.urlencode(query), ""))
+    return urllib.parse.urlunparse(((p.scheme or "https").lower(), host + port, path, "", urllib.parse.urlencode(query), ""))
 
 
 def _norm(s):
