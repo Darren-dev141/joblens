@@ -41,7 +41,7 @@ _REQ_HEAD = re.compile(
     r"skills (?:&|and) experience|basic qualifications?|minimum qualifications?", re.I)
 _PREF_HEAD = re.compile(
     r"preferred|prefer(?:ably)?\b|nice[- ]to[- ]have|bonus|a plus|desired?|desirable|extra credit|not required|"
-    r"added bonus|great to have|what we value|what makes you stand out", re.I)
+    r"added bonus|great to have|what we value|what makes you stand out|beneficial|not necessary", re.I)
 _STOP_HEAD = re.compile(
     r"responsibilit|what you" + _Q + r"ll (?:do|be doing)|what you will do|in this role|the role\b|role description|"
     r"about (?:us|the|our|this)|team description|who we are|benefits|perks|compensation|salary|pay (?:transparency|range)|"
