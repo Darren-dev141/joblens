@@ -83,9 +83,9 @@ def _norm(s):
     return re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
 
 
-# A posting known to be closed stays closed through transient non-answers (network error, bot wall,
-# unverifiable page); any definite answer (LIVE, NOT_FOUND, REDIRECTED_AWAY, ...) still replaces it.
-STICKY_STATUSES = ("CLOSED", "EXPIRED")
+# A posting known to be dead stays dead through transient non-answers (network error, bot wall,
+# unverifiable page); any definite answer (LIVE, or another dead state) still replaces it.
+STICKY_STATUSES = ("CLOSED", "EXPIRED", "NOT_FOUND", "REDIRECTED_AWAY")
 NON_ANSWER_STATUSES = ("ERROR", "BLOCKED", "UNVERIFIED")
 
 
