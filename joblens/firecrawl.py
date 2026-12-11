@@ -95,6 +95,10 @@ class FirecrawlFetcher:
         self.client = client
         self.fallback = fallback or UrllibFetcher()
 
+    def fetch_json(self, url):
+        """Public JSON APIs (e.g. Ashby's posting API) are fetched directly; no rendering is needed."""
+        return getattr(self.fallback, "fetch_json", self.fallback.fetch)(url)
+
     def fetch(self, url):
         try:
             r = self.client.scrape(url)

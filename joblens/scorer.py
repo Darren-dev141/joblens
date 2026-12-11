@@ -36,12 +36,14 @@ _Q = r"(?:'|’)?"
 _REQ_HEAD = re.compile(
     r"requirements?|qualifications?|what you" + _Q + r"ll need|what you(?: should| must)? (?:have|bring)|what you" + _Q +
     r"ll bring|must[- ]have|you have|you bring|about you|who you (?:are|might be)|what we" + _Q + r"re looking for|"
-    r"what we (?:look for|require|expect|need)|requisite skills|your (?:background|expertise|skills|experience)|"
+    r"what we (?:look for|require|expect|need)|we" + _Q + r"re looking for|we are looking for|requisite skills|your (?:background|expertise|skills|experience)|"
     r"(?:you may be|you" + _Q + r"d be) a (?:good )?fit if|love to hear from you if you|ideal candidate|"
     r"skills (?:&|and) experience|basic qualifications?|minimum qualifications?", re.I)
 _PREF_HEAD = re.compile(
     r"preferred|prefer(?:ably)?\b|nice[- ]to[- ]have|bonus|a plus|desired?|desirable|extra credit|not required|"
     r"added bonus|great to have|what we value|what makes you stand out|beneficial|not necessary", re.I)
+# Headings that name requirements even when they also contain a stop word ("You might thrive in this role if you:").
+_REQ_FIRST = re.compile(r"thrive|good fit|great fit|a fit if|looking for|qualification|requirement|you bring", re.I)
 _STOP_HEAD = re.compile(
     r"responsibilit|what you" + _Q + r"ll (?:do|be doing)|what you will do|in this role|the role\b|role description|"
     r"about (?:us|the|our|this)|team description|who we are|benefits|perks|compensation|salary|pay (?:transparency|range)|"
@@ -106,8 +108,8 @@ def _classify_heading(line):
     if not looks:
         return None, False
     if _STOP_HEAD.search(plain):
-        if re.search(r"qualification|requirement", plain, re.I) and not re.search(r"pay|salary|compensation", plain, re.I):
-            return "req", True  # e.g. "Responsibilities & Qualifications"
+        if _REQ_FIRST.search(plain) and not re.search(r"pay|salary|compensation|equal|eeo", plain, re.I):
+            return ("pref" if _PREF_HEAD.search(plain) else "req"), True  # e.g. "Responsibilities & Qualifications"
         return "stop", True
     if _PREF_HEAD.search(plain):
         return "pref", True
@@ -151,7 +153,7 @@ def extract_requirements(text):
                     section, loose, saw_bullet = (None if sec == "stop" else sec), [], False
                     kind = "preferred" if sec == "pref" else "required"
                 continue
-        body = (bullet.group(2) if bullet else line).strip()
+        body = re.sub(r"^(?:[-*•·▪‣]\s+)+", "", (bullet.group(2) if bullet else line).strip())
         if not section or _is_noise(body):
             continue
         item = {"text": body, "kind": "preferred" if (kind == "preferred" or _PREF_HEAD.search(body)) else "required"}

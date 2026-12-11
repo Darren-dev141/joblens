@@ -40,6 +40,7 @@ CLOSED_MARKERS = [
 ]
 USER_AGENT = "JobLens-liveness/2.0 (+https://github.com/Darren-dev141/joblens)"
 MAX_BYTES = 1_000_000
+MAX_JSON_BYTES = 40_000_000  # public ATS board APIs can be large (one Ashby board is ~15 MB)
 
 
 @dataclass
@@ -60,6 +61,8 @@ class Verdict:
     title: Optional[str] = None
     text: str = ""
     location: Optional[str] = None
+    employer: Optional[str] = None   # set when the source names it (e.g. the Ashby board slug)
+    work_mode: Optional[str] = None  # set when the source states it (e.g. Ashby workplaceType)
     structured: str = ""  # same content with line/bullet/heading structure kept (for requirement extraction)
 
     @property
@@ -121,6 +124,31 @@ class UrllibFetcher:
             return FetchResult(None, url, error=f"{type(e).__name__}: {e}")
 
 
+def _fetch_json(self, url, max_bytes=MAX_JSON_BYTES):
+    """GET a JSON document (gzip accepted, large body allowed). Same SSRF-checked opener as `fetch`."""
+    import gzip
+    problem = check_url_safe(url)
+    if problem:
+        return FetchResult(None, url, error=problem)
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json",
+                                               "Accept-Encoding": "gzip"})
+    try:
+        with self.opener.open(req, timeout=max(self.timeout, 30)) as r:
+            raw = r.read(max_bytes + 1)
+            if r.headers.get("Content-Encoding", "").lower() == "gzip":
+                raw = gzip.decompress(raw)
+            if len(raw) > max_bytes:
+                return FetchResult(None, url, error=f"response larger than {max_bytes} bytes")
+            return FetchResult(r.status, r.geturl(), raw.decode(r.headers.get_content_charset() or "utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        return FetchResult(e.code, e.geturl() or url, "")
+    except Exception as e:
+        return FetchResult(None, url, error=f"{type(e).__name__}: {e}")
+
+
+UrllibFetcher.fetch_json = _fetch_json
+
+
 def _strip_html(raw):
     """(readable text, title). Entities are unescaped; the title falls back past placeholders (see metadata)."""
     body = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1>", " ", raw)
@@ -151,12 +179,19 @@ def _generic_path(url):
     return path in ("", "careers", "jobs", "careers/jobs", "en/careers", "join-us", "open-positions", "positions")
 
 
-def classify(url, fetcher=None, expected_title=None, min_text_chars=200):
-    """Classify one URL. `fetcher.fetch(url) -> FetchResult` (injectable for tests)."""
+def classify(url, fetcher=None, expected_title=None, min_text_chars=200, board_cache=None):
+    """Classify one URL. `fetcher.fetch(url) -> FetchResult` (injectable for tests).
+
+    Ashby job URLs are JS shells, so they are verified against Ashby's public posting API (see
+    ashby.py) before the page is looked at; `board_cache` (a dict) shares one board download across URLs."""
     problem = check_url_safe(url)
     if problem:
         return Verdict(url, ERROR, problem)
     fetcher = fetcher or UrllibFetcher()
+    from . import ashby  # local import: ashby builds on this module
+    v = ashby.verify(url, fetcher, board_cache)
+    if v is not None:
+        return v
     res = fetcher.fetch(url)
     if res.error or res.status is None:
         return Verdict(url, ERROR, res.error or "no response", final_url=res.final_url)
