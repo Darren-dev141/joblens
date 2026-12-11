@@ -65,6 +65,10 @@ class YearsTests(unittest.TestCase):
     def test_preferred_years_ignored(self):
         self.assertIsNone(self.yrs("10+ years of experience is a plus but not required"))
 
+    def test_optional_wording_on_a_neighbouring_bullet_does_not_hide_a_required_years(self):
+        text = "- Security clearance is beneficial but not necessary\n## What We Require\n- 6+ years experience in designing features"
+        self.assertEqual(self.yrs(text), 6)
+
     def test_hard_stop_when_over_cap(self):
         res, c = checks("Requirements:\n- 12+ years in distributed systems")
         self.assertEqual(c["min_years_experience"]["severity"], preflight.HARD_STOP)
