@@ -41,7 +41,67 @@ The verification note recorded by the pipeline is shown verbatim in each record'
 
 Half the sample (5 of 10 rows) was independently re-checked by a second reviewer against the original sources. One row stays **unverified** even though a third-party board showed it live, because the employer's own portal never resolved — that discipline is the point of the tool. The pilot dataset is preserved in the dashboard exactly as shipped, next to the feed.
 
-## v2.0 toolkit: live gate, Firecrawl search, receipts, MCP
+## The JobLens pipeline (v2.1): one wrapper, one ledger
+
+JobLens is an open-source job-pipeline wrapper: source postings, prove they're live, dedup against a ledger, check each against your hard-stop policy, score coverage against a profile, and record everything with tamper-evident receipts. Python standard library only; no keys or paid services required (Firecrawl is optional). Nothing in the repo is specific to any person: lanes, policy and profiles are config you own.
+
+```
+ sources                         joblens ingest
+ ───────                         ──────────────
+ Firecrawl / local Fire-stack ─┐
+ URL list                      ├─► 1 live-only ─► 2 ledger ─► 3 ATS ─────► 4 coverage ─► 5 upsert
+ JSON file (your own scraper)  ┘   ATS gate       dedup       pre-flight    score         jobs.db
+                                   LIVE / CLOSED  canonical   PASS /        matched /     + receipt
+                                   EXPIRED / ...  URL, role   HARD_STOP /   partial /
+                                                  key; applied MANUAL_      missing,
+                                                  roles skip  REVIEW +      0..100
+                                                  the fetch   apply route
+
+ jobs.db (SQLite) = single source of truth: postings · applications · lanes · runs
+ data/receipts.jsonl = hash-chained receipt for every gate and pre-flight outcome
+ export-feed (JSON) / export-digest (Markdown) = derived from jobs.db, never read back
+ agents ──► joblens mcp (7 tools) ──► the same ledger and receipts
+```
+
+**Quickstart**
+
+```bash
+python3 -m joblens init .                          # jobs.db + joblens.json + profile.example.json (all generic; edit them)
+python3 -m joblens ingest --url https://boards.greenhouse.io/<company>/jobs/<id> --profile profile.example.json
+python3 -m joblens ingest --lane example           # uses the lane's queries (needs FIRECRAWL_BASE_URL / FIRECRAWL_API_KEY)
+python3 -m joblens status                          # ledger summary + verified-live active set, best coverage first
+python3 -m joblens preflight 1                     # re-run the hard-stop policy on ledger posting 1
+python3 -m joblens score 1 --profile profile.example.json   # per-requirement coverage with a gap list
+python3 -m joblens applied 1 --lane example --confirmation ABC-123   # record what you did; it is never served again
+python3 -m joblens export-digest --lane example --new-only --out digest.md
+python3 -m joblens export-feed --out feed.json
+```
+
+**The ledger is the record.** `jobs.db` (SQLite) holds `postings`, `applications`, `lanes` and `runs`. Feed JSON and digests are *derived exports* regenerated from it; editing one changes nothing. Dedup runs against the ledger itself, so there is no separate "seen list" that can drift: a posting with any non-plan application (`APPLIED`, `CONFIRMED`, `REJECTED`, `SKIPPED`, ...) is skipped *before it is fetched* and never appears in a digest or feed. Applications are per lane; an application with no lane counts for every lane. The same role posted at a second URL is caught by its employer + title + location key. `jobs.db` is git-ignored.
+
+**Lanes** are user-defined search profiles stored in the ledger: `joblens lane add <name> --filters-json '{"queries": [...], "include_keywords": [...], "exclude_keywords": [...], "work_modes": ["remote","hybrid"], "locations": [...], "profile": "profile.json", "policy": {...}}'`. A lane's filters shape its digest and feed, and its policy overrides the global one. Use one lane per role family, location or person.
+
+**ATS Pre-Flight** (`joblens/preflight.py`) evaluates posting text *before* any apply step and returns `PASS`, `HARD_STOP` or `MANUAL_REVIEW` with each triggered rule and the text that triggered it. Configure it in `joblens.json` (`"policy"`) or with `--policy preflight.json`:
+
+| Rule | Default | Effect |
+|---|---|---|
+| `block_clearance` | on | security-clearance wording (an explicit "no clearance required" is not a hit) -> `HARD_STOP` |
+| `max_min_years_experience` | 5 (`null` disables) | a *required* minimum above the cap -> `HARD_STOP` (preferred years are ignored; ranges use the lower bound) |
+| `block_false_attestations` | on | apply flow asks you to attest to a license, citizenship, clearance or credential -> `HARD_STOP` unless the label is in `attestations_ok` |
+| `require_reference_contacts_stop` | on | asks for references' contact details -> `HARD_STOP` (needs a human and third-party consent) |
+| `allowed_work_modes` | any | mode outside the list -> `HARD_STOP`; unstated mode with a restriction -> `MANUAL_REVIEW` |
+| `blocked_ats` | none | listed ATS -> `HARD_STOP` |
+| `ats_routes` | greenhouse / lever / ashby -> `browser_wave`; workday / icims / custom -> `manual` | the apply lane returned with a `PASS`; `HARD_STOP` routes to `none`, `MANUAL_REVIEW` to `manual` |
+
+These are text heuristics that flag; they are not legal or eligibility determinations, and a human owns the call. Every verdict writes a receipt.
+
+**Coverage scorer** (`joblens/scorer.py`) is deliberately not a black box. Requirement lines are pulled from the posting (bullets under requirement-style headings; preferred / nice-to-have lines count half), each is judged `matched` / `partial` / `missing` against a profile, and the score is the weighted average of those judgements (matched = 1, partial = 0.5, missing = 0). Years requirements are checked against `years` per skill or `years_experience`. Output lists each requirement with its matched and missing terms plus a gap list. Profile JSON (see `profile.example.json`): `skills`, `tools`, `domains`, `years_experience`, `years`, `aliases`. Skill recognition uses a built-in vocabulary of common technologies plus your own profile terms; a requirement with no recognisable terms falls back to word overlap, which is coarser.
+
+**MCP** (`python3 -m joblens mcp`; database from `$JOBLENS_DB` or `./jobs.db`): `joblens_ingest_and_verify`, `joblens_preflight`, `joblens_score`, `joblens_ledger_status`, plus the original `joblens_check_url`, `joblens_search`, `joblens_verify_receipts`.
+
+Settings precedence: flag > environment (`JOBLENS_DB`, `JOBLENS_RECEIPTS`, `FIRECRAWL_*`) > `joblens.json` > default.
+
+### The building blocks (v2.0)
 
 The dashboard above is unchanged. Alongside it, JobLens now ships a small Python toolkit (standard library only, Python 3.9+) that does the verifying the dashboard displays.
 
@@ -71,14 +131,14 @@ With neither variable set the adapter is "unconfigured": `check` still works ove
 
 **3. Provenance receipts** (`joblens/receipts.py`). Every check — live or not — appends one line to `data/receipts.jsonl` with source, UTC timestamp, query, status, HTTP status, final URL, SHA-256 of the readable page text, plus a hash chain (`prev` / `receipt_hash`). Editing, deleting, or reordering any earlier line breaks verification.
 
-**4. MCP server** (`joblens/mcp_server.py`) so agents can call JobLens as a tool. Tools: `joblens_check_url`, `joblens_search`, `joblens_verify_receipts`. Example client config (Claude Code / Cursor style):
+**4. MCP server** (`joblens/mcp_server.py`) so agents can call JobLens as a tool (the three stateless tools plus the four ledger-backed ones above). Example client config (Claude Code / Cursor style):
 
 ```json
 {"mcpServers": {"joblens": {"command": "python3", "args": ["-m", "joblens", "mcp"],
   "cwd": "/path/to/joblens", "env": {"FIRECRAWL_BASE_URL": "http://localhost:3002"}}}}
 ```
 
-### Commands
+### Stateless commands (no ledger)
 
 ```bash
 python3 -m joblens check <url> [<url> ...] [--title "Data Engineer"]   # exit 2 if any URL is not LIVE
@@ -107,7 +167,7 @@ Known limits: a 200 page with the right words is evidence, not proof the apply f
 - `RELEASE-NOTES-v1.1.md` — provenance, classification detail, and the release gate the founding snapshot passed.
 - `RELEASE-NOTES-v1.2.md` — what changed in this update, where every number came from, and how the feed dataset was built.
 - `RELEASE-NOTES-v1.2.1.md` — the CSS-only visual polish pass; data and behavior unchanged.
-- `joblens/` — the v2.0 toolkit (liveness gate, Firecrawl adapter, receipts, MCP server, CLI); `tests/` — its offline unit tests; `.github/workflows/tests.yml` — CI.
+- `joblens/` — the pipeline: `liveness` (gate), `firecrawl` (adapter), `receipts` (hash chain), `ledger` (jobs.db), `preflight` (policy), `scorer` (coverage), `pipeline` (wrapper), `cli`, `mcp_server`; `tests/` — its offline unit tests; `.github/workflows/tests.yml` — CI.
 - `LICENSE` — MIT.
 - `tools/build_feed_dataset.py` — the generator that converts a pipeline feed snapshot into the dashboard's feed dataset. Every field is copied or mechanically derived from the snapshot; nothing is hand-entered.
 
@@ -116,7 +176,7 @@ Known limits: a 200 page with the right words is evidence, not proof the apply f
 - The founding pilot sample is small and nonrandom (10 postings, one metro area, one day). It demonstrates a method, not a job-market statistic.
 - The feed is a snapshot as of the Run 55 refresh (October 27, 2026) — "verified live" means verified then. Four of the previous feed's 80 postings were already gone by this refresh; expect the same churn after it.
 - The master-list counts describe one person's search funnel (one metro focus, one profile), not the job market.
-- The v2.0 toolkit is new and its tests are mocked/offline; it has not yet been run against a live local Fire-stack in this repo's CI. The older companion collector/classifier CLI (13/13 unit tests, headless-browser smoke) is still not part of this repo; the dashboard and its embedded datasets are the reviewed artifact — a second reviewer re-checked the founding data and executed the shipped app independently.
+- The pipeline (the v2.0 toolkit plus the v2.1 ledger, pre-flight and scorer) is new; its tests are mocked/offline plus a local-HTTP smoke run, and it has not yet been run against a live local Fire-stack or a paid Firecrawl key. Pre-flight rules and requirement extraction are regex heuristics: JS-only pages arrive as `UNVERIFIED` unless rendered via Firecrawl, and unusual phrasing can slip past or over-trigger a rule, so read `PASS` as "no rule fired", not "safe to auto-apply". The older companion collector/classifier CLI (13/13 unit tests, headless-browser smoke) is still not part of this repo; the dashboard and its embedded datasets are the reviewed artifact — a second reviewer re-checked the founding data and executed the shipped app independently.
 
 ## Skills demonstrated
 
