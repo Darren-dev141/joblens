@@ -83,6 +83,12 @@ def _norm(s):
     return re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
 
 
+# A posting known to be closed stays closed through transient non-answers (network error, bot wall,
+# unverifiable page); any definite answer (LIVE, NOT_FOUND, REDIRECTED_AWAY, ...) still replaces it.
+STICKY_STATUSES = ("CLOSED", "EXPIRED")
+NON_ANSWER_STATUSES = ("ERROR", "BLOCKED", "UNVERIFIED")
+
+
 def dedupe_key(employer, title, location):
     """Same role posted at two URLs shares a key; None when employer or title is unknown."""
     if not _norm(employer) or not _norm(title):
@@ -156,6 +162,10 @@ class Ledger:
                  status or "NEW", preflight_verdict, coverage_score, source, now, now if verified else None, raw_json))
             self.db.commit()
             return cur.lastrowid, True
+        if row["status"] in STICKY_STATUSES and status in NON_ANSWER_STATUSES:
+            # A failed or inconclusive re-check is not evidence the role reopened: keep the known-closed
+            # state (and its stored evidence); only a fresh explicit LIVE/NOT_FOUND/... answer replaces it.
+            status, raw_json, verified = None, None, False
         merged = {k: (v if v is not None else row[k]) for k, v in dict(
             employer=employer, title=title, location=location, work_mode=work_mode, ats_type=ats_type,
             status=status, preflight_verdict=preflight_verdict, coverage_score=coverage_score,
