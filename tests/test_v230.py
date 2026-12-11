@@ -144,7 +144,8 @@ HIMALAYAS = {"jobs": [{"title": "Data Engineer (Remote)", "companyName": "Eta La
 HN_STORIES = {"hits": [{"objectID": "900", "title": "Ask HN: Who is hiring? (December 2026)"}]}
 HN_COMMENTS = {"hits": [{"objectID": "901", "parent_id": 900, "created_at": "2026-12-01T16:00:00Z",
                          "comment_text": "Theta Robotics | Senior Data Engineer | Baltimore, MD | Full-time<p>We build robots."},
-                        {"objectID": "902", "parent_id": 901, "comment_text": "reply | not a job"}]}
+                        {"objectID": "902", "parent_id": 901, "comment_text": "reply | not a job"},
+                        {"objectID": "903", "parent_id": 900, "comment_text": "SEEKING WORK | Data Engineer | Remote"}]}
 
 
 def routes(**over):
