@@ -69,6 +69,15 @@ class MetadataTests(unittest.TestCase):
         self.assertIsNone(metadata.extract_location("<html><body><h1>We can't seem to find the page you're looking for.</h1></body></html>"))
         self.assertIsNone(metadata.extract_location("<html><body><h1>Job</h1><p>See open positions</p></body></html>"))
 
+    def test_site_suffix_stripped_when_it_names_the_employer(self):
+        f = metadata.strip_site_suffix
+        self.assertEqual(f("Data Engineer - Careers at Acme", "acme"), "Data Engineer")
+        self.assertEqual(f("Data Engineer - Acme", "acme"), "Data Engineer")
+        self.assertEqual(f("Data Engineer | Acme Jobs", "acme"), "Data Engineer")
+        self.assertEqual(f("Data Engineer - Careers at Other", "acme"), "Data Engineer - Careers at Other")
+        self.assertEqual(f("Acme", "acme"), "Acme")
+        self.assertEqual(f("Data Engineer", None), "Data Engineer")
+
     def test_verdict_carries_location(self):
         v = liveness.classify("https://boards.example.test/j/2", fetcher=FakeFetcher(JSONLD))
         self.assertEqual(v.location, "Austin, TX, US")

@@ -9,7 +9,7 @@ import json
 import os
 import re
 
-from . import ledger as ledger_mod, liveness, preflight, scorer
+from . import ledger as ledger_mod, liveness, metadata, preflight, scorer
 from .firecrawl import FirecrawlClient, FirecrawlFetcher
 from .receipts import ReceiptLog, sha256_text, utc_now
 
@@ -228,7 +228,7 @@ def ingest(led, candidates, *, lane=None, policy=None, profile=None, fetcher=Non
         v, rc = verify_url(url, fetcher=fetcher, receipts=receipts, source=cand.get("source", "ingest"),
                            query=cand.get("query"), expected_title=None, now=now)
         raw = {"live_reason": v.reason, "receipt_hash": rc["receipt_hash"] if rc else None}
-        title = v.title or cand.get("title")
+        title = metadata.strip_site_suffix(v.title, employer) or cand.get("title")
         if not v.live:
             pid, created = led.upsert_posting(url, employer=employer, title=title,
                                               location=cand.get("location") or v.location,

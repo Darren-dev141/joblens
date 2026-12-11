@@ -148,3 +148,14 @@ def extract_location(raw):
 def extract(raw):
     """{'title': ..., 'location': ...} (either may be None)."""
     return {"title": extract_title(raw), "location": extract_location(raw)}
+
+
+def strip_site_suffix(title, employer):
+    """Drop a trailing site/brand suffix such as ' - Careers at Acme' or ' | Acme Jobs' when it names the
+    employer; the rest of the title is returned unchanged. No employer or no match leaves the title alone."""
+    if not title or not employer:
+        return title
+    emp = re.escape(re.sub(r"[-_]+", " ", employer.strip())).replace(r"\ ", r"[\s-]*")
+    pat = re.compile(r"\s*[-|–—:·•]\s*(?:careers?\s+(?:at|@)\s+|jobs?\s+(?:at|@)\s+)?" + emp + r"(?:\s+(?:careers?|jobs))?\s*$", re.I)
+    out = pat.sub("", title).strip()
+    return out if len(out) >= 3 else title
