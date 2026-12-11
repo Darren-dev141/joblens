@@ -221,6 +221,11 @@ class ScrapeTests(unittest.TestCase):
         self.assertTrue(m(r("Remote", True), "remote"))
         self.assertFalse(m(r("Berlin", False), None, remote=True))
 
+    def test_on_location_roles_rank_before_remote_eligible(self):
+        res = scrape.scrape("data engineer", location="Maryland", sources=["remotive", "hn"], get=routes(), cache_dir=self.cache)
+        self.assertEqual([(r["source"], r["location_match"]) for r in res["rows"]], [("hn", "exact"), ("remotive", "remote_eligible")])
+        self.assertEqual(res["counts"]["location_exact"], 1)
+
     def test_query_matching_is_word_based(self):
         q = lambda t: scrape.matches_query(scrape.row("https://x.example", t, "e", "", "s"), "data engineer")
         self.assertTrue(q("Senior Data Engineer"))

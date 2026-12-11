@@ -97,6 +97,17 @@ def matches_query(r, query):
     return all(f" {t} " in hay or (len(t) > 3 and f" {t}" in hay) for t in toks)
 
 
+def location_kind(r, location):
+    """'exact' when the row's own location names the place, 'remote_eligible' when it only qualifies as a
+    remote role open to that country, None when it does not match."""
+    if not location or location.strip().lower() in ("remote", "anywhere"):
+        return "exact" if matches_location(r, location) else None
+    if not matches_location(r, location):
+        return None
+    probe = dict(r, remote=False)
+    return "exact" if matches_location(probe, location) else "remote_eligible"
+
+
 def matches_location(r, location, remote=False):
     """True if the row fits `location` (city / state / country / 'remote'). Remote roles open to the
     location's country (or worldwide) count for a state or country search."""
@@ -363,6 +374,9 @@ def scrape(query, *, location=None, remote=False, sources=DEFAULT_SOURCES, limit
         statuses[name] = st
         matched += m
     kept, dups = dedupe(matched)
+    for r in kept:
+        r["location_match"] = location_kind(r, location)
+    kept.sort(key=lambda r: r["location_match"] != "exact")  # stable: on-location roles first, then remote-eligible
     applied = 0
     if led is not None:
         out = []
@@ -387,6 +401,7 @@ def scrape(query, *, location=None, remote=False, sources=DEFAULT_SOURCES, limit
     return {"query": query, "location": location, "remote": remote, "sources": statuses,
             "counts": {"raw": sum(s["raw_rows"] for s in statuses.values()), "matched": len(matched),
                        "duplicates_removed": dups, "already_applied": applied, "returned": len(kept),
+                       "location_exact": sum(1 for r in kept if r.get("location_match") == "exact"),
                        "working_sources": sum(1 for s in statuses.values() if s["state"] == "ok"),
                        "failed_sources": sum(1 for s in statuses.values() if s["state"] != "ok")},
             "rows": kept, "wall_s": round(wall, 3), "excluded_sources": EXCLUDED}
