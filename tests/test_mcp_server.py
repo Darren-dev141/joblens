@@ -31,7 +31,7 @@ class HandleTests(unittest.TestCase):
         self.assertEqual(names, {"joblens_check_url", "joblens_search", "joblens_verify_receipts",
                                  "joblens_ingest_and_verify", "joblens_preflight", "joblens_score",
                                  "joblens_ledger_status", "joblens_discover_boards", "joblens_search_discovered",
-                             "joblens_tailor", "joblens_prep_apply"})
+                             "joblens_tailor", "joblens_prep_apply", "joblens_scrape_jobs"})
 
     def test_notification_gets_no_response(self):
         self.assertIsNone(M.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
@@ -76,7 +76,7 @@ class SubprocessTest(unittest.TestCase):
                            input="\n".join(json.dumps(m) for m in msgs) + "\n", capture_output=True)
         lines = [json.loads(l) for l in p.stdout.splitlines()]
         self.assertEqual([l["id"] for l in lines], [1, 2])
-        self.assertEqual(len(lines[1]["result"]["tools"]), 11)
+        self.assertEqual(len(lines[1]["result"]["tools"]), 12)
 
 
 if __name__ == "__main__":
