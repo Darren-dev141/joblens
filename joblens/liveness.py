@@ -4,6 +4,7 @@ Only status LIVE passes. Everything else is kept out of the feed, and a
 non-answer is never promoted to "live": a 200 whose body is empty/script-only,
 or that lacks the expected title, is UNVERIFIED, not LIVE.
 """
+import html
 import ipaddress
 import os
 import re
@@ -56,6 +57,7 @@ class Verdict:
     final_url: Optional[str] = None
     title: Optional[str] = None
     text: str = ""
+    structured: str = ""  # same content with line/bullet/heading structure kept (for requirement extraction)
 
     @property
     def live(self):
@@ -124,6 +126,20 @@ def _strip_html(html):
     return re.sub(r"\s+", " ", text).strip(), (re.sub(r"\s+", " ", title.group(1)).strip() if title else None)
 
 
+def structure_text(raw):
+    """Readable text that keeps headings and bullets as lines (HTML or Markdown in, text out)."""
+    raw = raw or ""
+    if "<" in raw and re.search(r"(?i)<(p|div|li|h\d|br|ul|body|html|title)\b", raw):
+        raw = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1>", " ", raw)
+        raw = re.sub(r"(?is)<h\d[^>]*>(.*?)</h\d>", lambda m: "\n## " + m.group(1) + "\n", raw)
+        raw = re.sub(r"(?i)<li[^>]*>", "\n- ", raw)
+        raw = re.sub(r"(?i)</?(p|div|ul|ol|tr|section|article)\b[^>]*>|<br\s*/?>", "\n", raw)
+        raw = re.sub(r"(?s)<[^>]+>", " ", raw)
+        raw = html.unescape(raw)
+    lines = [re.sub(r"[ \t\u00a0]+", " ", ln).strip() for ln in raw.splitlines()]
+    return "\n".join(ln for ln in lines if ln)
+
+
 def _norm(s):
     return re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
 
@@ -171,4 +187,4 @@ def classify(url, fetcher=None, expected_title=None, min_text_chars=200):
         return Verdict(status=UNVERIFIED, reason="200 but expected title not found on page",
                        title=title, text=text, **base)
     why = "HTTP 200, no closed/expired markers" + (", title matches" if expected_title else "")
-    return Verdict(status=LIVE, reason=why, title=title, text=text, **base)
+    return Verdict(status=LIVE, reason=why, title=title, text=text, structured=structure_text(res.text), **base)
