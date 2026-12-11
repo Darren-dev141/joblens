@@ -125,6 +125,11 @@ class ExtractionTests(unittest.TestCase):
         out = {r["text"]: r["kind"] for r in scorer.extract_requirements(text)}
         self.assertEqual(out, {"4 years of SQL": "required", "Python": "required", "Docker": "preferred"})
 
+    def test_beneficial_but_not_necessary_is_preferred(self):
+        text = "Requirements\n- Python\n- Active clearance is beneficial but not necessary\n"
+        kinds = {r["text"]: r["kind"] for r in scorer.extract_requirements(text)}
+        self.assertEqual(kinds["Active clearance is beneficial but not necessary"], "preferred")
+
     def test_alternate_headings(self):
         text = "Who you might be\n- You know Python well\n\nWhat you should have\n- SQL fluency\n\nIn this role you will\n- Ship things\n"
         out = [r["text"] for r in scorer.extract_requirements(text)]
