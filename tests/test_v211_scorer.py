@@ -120,6 +120,11 @@ class ExtractionTests(unittest.TestCase):
         out = [r["text"] for r in scorer.extract_requirements(text)]
         self.assertEqual(out, ["3 years of Python"])
 
+    def test_apply_button_above_the_body_does_not_hide_requirements(self):
+        text = "Title\nCity, ST\nApply for this job\nIntro paragraph.\n## Qualifications\n- 4 years of SQL\n- Python\n## Bonus Qualifications\n- Docker\n"
+        out = {r["text"]: r["kind"] for r in scorer.extract_requirements(text)}
+        self.assertEqual(out, {"4 years of SQL": "required", "Python": "required", "Docker": "preferred"})
+
     def test_alternate_headings(self):
         text = "Who you might be\n- You know Python well\n\nWhat you should have\n- SQL fluency\n\nIn this role you will\n- Ship things\n"
         out = [r["text"] for r in scorer.extract_requirements(text)]

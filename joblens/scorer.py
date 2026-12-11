@@ -63,7 +63,8 @@ _BLURB_START = re.compile(r"^(?:we(?:'|’)re|we are|we have|our |at [A-Z]|every
 _REQ_CUE = re.compile(
     r"\b(?:experience|proficien|knowledge|familiar|skills?|ability|degree|bachelor|master|ph\.?d|certif|fluen|expertise|"
     r"background|understanding|must|required|years?)\b", re.I)
-_HARD_STOP_LINE = re.compile(r"^#*\s*(?:apply for this job|voluntary self|u\.s\. equal employment|equal employment opportunity)", re.I)
+# "Apply for this job" is only a section stop (a Lever page has it as a button above the posting body).
+_HARD_STOP_LINE = re.compile(r"^#*\s*(?:voluntary self|u\.s\. equal employment)", re.I)
 _YEARS = re.compile(r"(\d{1,2})\s*\+?\s*(?:(?:-|–|to)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)\b", re.I)
 _BULLET = re.compile(r"^([-*•·▪‣]|\d+[.)])\s+(.*)")
 
