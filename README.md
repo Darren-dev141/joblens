@@ -41,7 +41,7 @@ The verification note recorded by the pipeline is shown verbatim in each record'
 
 Half the sample (5 of 10 rows) was independently re-checked by a second reviewer against the original sources. One row stays **unverified** even though a third-party board showed it live, because the employer's own portal never resolved — that discipline is the point of the tool. The pilot dataset is preserved in the dashboard exactly as shipped, next to the feed.
 
-## The JobLens pipeline (v2.1): one wrapper, one ledger
+## The JobLens pipeline (v2.2): one wrapper, one ledger
 
 JobLens is an open-source job-pipeline wrapper: source postings, prove they're live, dedup against a ledger, check each against your hard-stop policy, score coverage against a profile, and record everything with tamper-evident receipts. Python standard library only; no keys or paid services required (Firecrawl is optional). Nothing in the repo is specific to any person: lanes, policy and profiles are config you own.
 
@@ -97,7 +97,24 @@ These are text heuristics that flag; they are not legal or eligibility determina
 
 **Coverage scorer** (`joblens/scorer.py`) is deliberately not a black box. Requirement lines are pulled from the posting (bullets under requirement-style headings; preferred / nice-to-have lines count half), each is judged `matched` / `partial` / `missing` against a profile, and the score is the weighted average of those judgements (matched = 1, partial = 0.5, missing = 0). Years requirements are checked against `years` per skill or `years_experience`. Output lists each requirement with its matched and missing terms plus a gap list. Profile JSON (see `profile.example.json`): `skills`, `tools`, `domains`, `years_experience`, `years`, `aliases`. Skill recognition uses a built-in vocabulary of common technologies plus your own profile terms; a requirement with no recognisable terms falls back to word overlap, which is coarser.
 
-**MCP** (`python3 -m joblens mcp`; database from `$JOBLENS_DB` or `./jobs.db`): `joblens_ingest_and_verify`, `joblens_preflight`, `joblens_score`, `joblens_ledger_status`, plus the original `joblens_check_url`, `joblens_search`, `joblens_verify_receipts`.
+**MCP** (`python3 -m joblens mcp`; database from `$JOBLENS_DB` or `./jobs.db`, discovery index from `$JOBLENS_INDEX` or `./discover.db`): `joblens_ingest_and_verify`, `joblens_preflight`, `joblens_score`, `joblens_ledger_status`, the v2.2 `joblens_discover_boards`, `joblens_search_discovered`, `joblens_tailor`, `joblens_prep_apply`, plus the original `joblens_check_url`, `joblens_search` (Firecrawl web search), `joblens_verify_receipts`.
+
+### v2.2: concurrency, discovery, tailoring (stdlib only, no keys)
+
+```bash
+python3 -m joblens check <url> ... --workers 12 --per-host 6      # concurrent gate; receipts still written in input order
+python3 -m joblens ingest --file postings.json --workers 12        # fetches run concurrently; every decision and write stays sequential
+python3 -m joblens discover [--boards builtin|boards.json|boards.csv] [--workers 24] [--content] [--force]
+python3 -m joblens search "machine learning engineer" [--ats lever] [--apply-preflight --profile profile.json]
+python3 -m joblens search --web "data engineer baltimore"          # the v2.1 Firecrawl search (was plain `search`)
+python3 -m joblens tailor <ledger_id> --profile profile.json [--export-prompt] [--out brief]
+python3 -m joblens prep-apply <ledger_id> --profile profile.json [--force] [--out packet]
+```
+
+- **Concurrency** (`joblens/concurrency.py`): a bounded thread pool with a per-host cap, and a single-flight board cache so concurrent checks of one Ashby org share one download. Only network fetches run in parallel; dedup, pre-flight, scoring, ledger writes and the hash-chained receipts happen afterwards in input order, so a concurrent run writes the same rows and the same receipt chain as a sequential one (tested). `--workers 1` is the old sequential path.
+- **Discovery** (`joblens/discover.py`): syncs public Greenhouse, Lever and Ashby board APIs into a local SQLite FTS5 index (`title, employer, location, ats, url, snippet, updated_at`). Warm syncs send the stored `ETag` / `Last-Modified` back, so an unchanged board is a 304 with no body; a server that ignores them is skipped on an identical body hash. Roles that leave a board are marked inactive. `search` ranks with bm25, dedups by employer|title|location, and drops postings your ledger says you applied to; `--apply-preflight` sends the hits through the full ingest (live gate, pre-flight, score, ledger). The built-in registry (`joblens/boards_registry.py`) is ~50 public tech / AI boards; bring your own list as JSON (`[{"ats","slug","company"}]` or `"ats:slug"`) or CSV (`ats,slug,company`).
+- **Tailoring Brief** (`joblens/tailor.py`, `tailor`): for a verified `LIVE` posting, the posting's own requirement lines split into matched / partial / missing, prioritized keyword gaps (required > preferred, weighted by mentions), a bullet-alignment map against the profile's `projects` / `experience` bullets (a gap with no evidence is labelled "do not claim it"), the stored pre-flight verdict, and an optional prompt block for any LLM. Deterministic; Markdown + JSON with `--out`.
+- **Application-Fill Packet** (`prep-apply`): copy-ready values for the standard Greenhouse / Lever / Ashby fields (name, email, phone, links, location, work authorization, sponsorship), role-specific question prompts, and a checklist of what only a human may fill (resume upload, EEO self-ID, custom questions, the Submit button). **Hard gate:** it refuses (exit 7, MCP `refused: true`) a posting that is not `LIVE` (CLOSED, EXPIRED, NOT_FOUND, ...), is pre-flight `HARD_STOP`, or is already applied to, unless `--force`; refusals and packets both write hash-chained receipts (`PREP_APPLY_REFUSED` / `PREP_APPLY`, a forced run records what it overrode). It never touches the network and never submits anything. Profile extras for these commands: `name`, `email`, `phone`, `location`, `links` {`linkedin`, `github`, `portfolio`}, `work_authorization`, `requires_sponsorship`, `answers` {key: draft}, `projects` / `experience` [{`name`, `bullets`}]. Profiles are runtime input only; nothing personal lives in this repo.
 
 Settings precedence: flag > environment (`JOBLENS_DB`, `JOBLENS_RECEIPTS`, `FIRECRAWL_*`) > `joblens.json` > default.
 
@@ -142,7 +159,7 @@ With neither variable set the adapter is "unconfigured": `check` still works ove
 
 ```bash
 python3 -m joblens check <url> [<url> ...] [--title "Data Engineer"]   # exit 2 if any URL is not LIVE
-python3 -m joblens search "data engineer baltimore" --out feed.json   # Firecrawl search -> gate -> live-only feed
+python3 -m joblens search --web "data engineer baltimore" --out feed.json   # Firecrawl search -> gate -> live-only feed
 python3 -m joblens verify-receipts data/receipts.jsonl                # exit 1 if the chain is broken
 python3 -m joblens mcp                                                # MCP stdio server
 python3 -m unittest discover -s tests -t . -v                         # offline tests, no network, no keys
@@ -167,7 +184,7 @@ Known limits: a 200 page with the right words is evidence, not proof the apply f
 - `RELEASE-NOTES-v1.1.md` — provenance, classification detail, and the release gate the founding snapshot passed.
 - `RELEASE-NOTES-v1.2.md` — what changed in this update, where every number came from, and how the feed dataset was built.
 - `RELEASE-NOTES-v1.2.1.md` — the CSS-only visual polish pass; data and behavior unchanged.
-- `joblens/` — the pipeline: `liveness` (gate), `ashby` (public posting API verification for JS-shell Ashby pages), `firecrawl` (adapter), `receipts` (hash chain), `ledger` (jobs.db), `preflight` (policy), `scorer` (coverage), `pipeline` (wrapper), `cli`, `mcp_server`; `tests/` — its offline unit tests; `.github/workflows/tests.yml` — CI.
+- `joblens/` — the pipeline: `liveness` (gate), `ashby` (public posting API verification for JS-shell Ashby pages), `concurrency` (bounded parallel fetching), `discover` + `boards_registry` (board sync and FTS5 search), `tailor` (Tailoring Brief and Application-Fill Packet), `firecrawl` (adapter), `receipts` (hash chain), `ledger` (jobs.db), `preflight` (policy), `scorer` (coverage), `pipeline` (wrapper), `cli`, `mcp_server`; `tests/` — its offline unit tests; `.github/workflows/tests.yml` — CI.
 - `LICENSE` — MIT.
 - `tools/build_feed_dataset.py` — the generator that converts a pipeline feed snapshot into the dashboard's feed dataset. Every field is copied or mechanically derived from the snapshot; nothing is hand-entered.
 
@@ -181,6 +198,8 @@ Known limits: a 200 page with the right words is evidence, not proof the apply f
 - **v2.1.1 (December 11, 2026)** patched the four gaps a live 29-URL benchmark found in v2.1.0: requirement extraction leaking pay/EEO/form/blurb lines, pre-flight clearance wording and "N+ years in …" phrasing, scorer OR-groups and ambiguous words ("go"), and page metadata (placeholder/entity-laden titles, missing location). Each has offline regression tests in `tests/test_v211_*.py`. Extraction and pre-flight remain heuristics; see the benchmark before/after notes for measured numbers.
 
 - **v2.1.2 (December 11, 2026)** verifies Ashby job URLs (`jobs.ashbyhq.com/<org>/<job_id>`) against Ashby's public posting API (`https://api.ashbyhq.com/posting-api/job-board/<org>`) with the standard library only, so these JS shells no longer need Firecrawl or a browser: a listed job id is `LIVE` (title, location, work mode and description come from the JSON and go through the same pre-flight, extraction, scoring and receipts as Greenhouse/Lever), an absent id is `CLOSED`, an unknown board is `NOT_FOUND`, and API errors are never `LIVE`. A stored `CLOSED` is also no longer overwritten by a later network `ERROR`, `BLOCKED` or `UNVERIFIED`. Limits: Ashby's API has no company display name (the board slug is used as employer), unlisted jobs stay `UNVERIFIED`, and boards over 40 MB fall back to the page path.
+
+- **v2.2.0 (December 11, 2026)** adds bounded concurrent fetching to `check` and `ingest` (`--workers`, `--per-host`; writes and receipts stay in input order), `discover` / `search` over a local FTS5 index of public Greenhouse / Lever / Ashby boards with ETag / Last-Modified revalidation, and the human-gated `tailor` / `prep-apply` commands. **Breaking:** plain `joblens search <query>` now searches the local index; the Firecrawl web search moved to `joblens search --web`. Limits: discovery covers only the three public board APIs (no Workday, iCIMS, LinkedIn or Indeed); Greenhouse snippets are empty unless `--content`; the tailoring map is term overlap, not semantic matching; `prep-apply` fills no forms itself.
 
 ## Skills demonstrated
 

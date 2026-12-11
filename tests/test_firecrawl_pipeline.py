@@ -152,7 +152,7 @@ class CliTests(unittest.TestCase):
     def test_search_without_config_exits_3(self):
         d = tempfile.mkdtemp()
         with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(cli.main(["search", "q", "--receipts", os.path.join(d, "r.jsonl")]), 3)
+            self.assertEqual(cli.main(["search", "--web", "q", "--receipts", os.path.join(d, "r.jsonl")]), 3)
 
     def test_check_exit_code_nonzero_when_not_live(self):
         d = tempfile.mkdtemp()
