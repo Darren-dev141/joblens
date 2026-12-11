@@ -98,6 +98,20 @@ def detect_work_mode(text, explicit=None):
     return None
 
 
+_SOFT_SECTION = re.compile(r"preferred|nice[- ]to[- ]have|bonus|a plus|what we value|great to have|extra credit|desired|"
+                           r"not required|added bonus|what makes you stand out", re.I)
+_HEADING_LINE = re.compile(r"^(?:#{1,6}\s+\S.*|[A-Za-z][^.!?\n]{2,60}:)$")
+
+
+def _in_soft_section(text, pos):
+    """True when the nearest heading above `pos` is a preferred / nice-to-have / 'what we value' heading."""
+    for line in reversed(text[:pos].split("\n")[:-1]):
+        line = line.strip()
+        if _HEADING_LINE.match(line):
+            return bool(_SOFT_SECTION.search(line))
+    return False
+
+
 def _sentence(text, start, end):
     """The line (or, for long flattened text, the sentence) containing text[start:end]."""
     ls = text.rfind("\n", 0, start) + 1
@@ -122,7 +136,7 @@ def min_years_required(text):
             ls = text.rfind("\n", 0, m.start()) + 1  # soft wording on a neighbouring bullet must not count
             le = text.find("\n", m.end())
             near = text[max(ls, m.start() - 60):min(len(text) if le < 0 else le, m.end() + 40)]
-            if _SOFT.search(near) or _NOT_CANDIDATE_YEARS.search(sent[max(0, sent.find(m.group(0)) - 40):sent.find(m.group(0)) + len(m.group(0)) + 40]):
+            if _SOFT.search(near) or _in_soft_section(text, m.start()) or _NOT_CANDIDATE_YEARS.search(sent[max(0, sent.find(m.group(0)) - 40):sent.find(m.group(0)) + len(m.group(0)) + 40]):
                 continue
             lower = int(m.group(1))
             if best[0] is None or lower > best[0]:
@@ -136,7 +150,7 @@ def clearance_hits(text):
     hits = []
     for m in _CLEARANCE.finditer(text or ""):
         sent = _sentence(text, m.start(), m.end())
-        optional = bool(_SOFT.search(sent) or _NEGATED_CLEARANCE.search(sent))
+        optional = bool(_SOFT.search(sent) or _NEGATED_CLEARANCE.search(sent) or _in_soft_section(text, m.start()))
         hits.append((m.group(0), optional))
     return hits
 

@@ -28,6 +28,17 @@ class ClearanceTests(unittest.TestCase):
         _, c = checks(self.OPTIONAL[0])
         self.assertIn("clearance_optional", c)
 
+    def test_clearance_under_a_preferred_heading_is_optional(self):
+        text = "## What We Value\n- Active US security clearance, or willingness to obtain one.\n## What We Require\n- Python"
+        res, c = checks(text)
+        self.assertNotEqual(res["verdict"], preflight.HARD_STOP)
+        self.assertIn("clearance_optional", c)
+
+    def test_clearance_under_a_requirements_heading_still_stops(self):
+        text = "## What We Value\n- Curiosity\n## What We Require\n- Active US security clearance"
+        res, _ = checks(text)
+        self.assertEqual(res["verdict"], preflight.HARD_STOP)
+
     def test_required_clearance_still_hard_stops(self):
         for text in ("Active TS/SCI security clearance required.", "Must hold a Secret security clearance.",
                      "Candidates must be able to obtain a security clearance."):
@@ -68,6 +79,10 @@ class YearsTests(unittest.TestCase):
     def test_optional_wording_on_a_neighbouring_bullet_does_not_hide_a_required_years(self):
         text = "- Security clearance is beneficial but not necessary\n## What We Require\n- 6+ years experience in designing features"
         self.assertEqual(self.yrs(text), 6)
+
+    def test_years_under_a_preferred_heading_are_ignored(self):
+        self.assertIsNone(self.yrs("Nice to have:\n- 10+ years of experience with Kafka"))
+        self.assertEqual(self.yrs("Nice to have:\n- Kafka\n## Requirements\n- 7+ years of experience"), 7)
 
     def test_hard_stop_when_over_cap(self):
         res, c = checks("Requirements:\n- 12+ years in distributed systems")
