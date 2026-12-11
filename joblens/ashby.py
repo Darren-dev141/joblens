@@ -83,16 +83,22 @@ def job_text(job):
 def _fetch_board(org, fetcher, cache):
     """FetchResult for the board API (memoised per `cache` dict so one org is downloaded once per run)."""
     url = board_url(org)
+
+    def download():
+        problem = liveness.check_url_safe(url)
+        if problem:
+            return liveness.FetchResult(None, url, error=problem)
+        getter = getattr(fetcher, "fetch_json", None) or fetcher.fetch
+        return getter(url)
+
+    ok = lambda r: not r.error and r.status == 200  # never cache failures: the next URL may succeed
+    if hasattr(cache, "get_or_fetch"):  # concurrency.SingleFlightCache: one download per org even under threads
+        return cache.get_or_fetch(url, download, keep=ok)
     if cache is not None and url in cache:
         return cache[url]
-    problem = liveness.check_url_safe(url)
-    if problem:
-        res = liveness.FetchResult(None, url, error=problem)
-    else:
-        getter = getattr(fetcher, "fetch_json", None) or fetcher.fetch
-        res = getter(url)
-    if cache is not None and not res.error and res.status == 200:
-        cache[url] = res  # never cache failures: the next URL may succeed
+    res = download()
+    if cache is not None and ok(res):
+        cache[url] = res
     return res
 
 

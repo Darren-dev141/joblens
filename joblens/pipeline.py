@@ -24,9 +24,10 @@ def make_fetcher(client=None):
 
 
 def verify_url(url, *, fetcher=None, receipts=None, source="manual", query=None, expected_title=None, now=None,
-               board_cache=None):
-    """Gate one URL; write a receipt for every outcome (live or not)."""
-    v = liveness.classify(url, fetcher=fetcher, expected_title=expected_title, board_cache=board_cache)
+               board_cache=None, verdict=None):
+    """Gate one URL; write a receipt for every outcome (live or not). `verdict` = an already computed
+    classification (from a concurrent prefetch); the receipt is still written here, by the caller's thread."""
+    v = verdict or liveness.classify(url, fetcher=fetcher, expected_title=expected_title, board_cache=board_cache)
     receipt = None
     if receipts is not None:
         receipt = receipts.append(
@@ -192,13 +193,46 @@ def collect_candidates(*, queries=(), urls=(), files=(), client=None, limit=10):
     return out
 
 
+def _prefetch_urls(led, candidates, lane):
+    """URLs the sequential pass will (probably) fetch: same skip rules, evaluated against the ledger as it
+    is before the run. A URL skipped later anyway is only a wasted fetch, never a different outcome."""
+    seen, out = set(), []
+    for cand in candidates:
+        url = cand["url"]
+        canon = ledger_mod.canonical_url(url)
+        if canon in seen:
+            continue
+        seen.add(canon)
+        existing = led.get_posting(url)
+        if existing and led.is_handled(existing["id"], lane):
+            continue
+        if not existing:
+            employer = cand.get("employer") or ledger_mod.employer_from_url(url)
+            dup = led.find_duplicate(employer, cand.get("title"), cand.get("location"))
+            if dup and (led.is_handled(dup["id"], lane) or dup["status"] == "LIVE"):
+                continue
+        out.append(url)
+    return out
+
+
 def ingest(led, candidates, *, lane=None, policy=None, profile=None, fetcher=None, receipts=None,
-           now=None, params=None):
-    """Run candidates through gate -> dedup -> preflight -> score -> ledger. Returns {run_id, counts, items}."""
+           now=None, params=None, workers=1, per_host=None):
+    """Run candidates through gate -> dedup -> preflight -> score -> ledger. Returns {run_id, counts, items}.
+
+    workers > 1: the network fetches run concurrently first (bounded, per-host capped, one Ashby board
+    download per org); every decision, ledger write and receipt then happens in input order on this
+    thread, so the outcome and the receipt chain order are the same as a sequential run."""
+    from . import concurrency
     filters = (led.get_lane(lane) or {}).get("filters", {}) if lane else {}
     policy = policy or preflight.load_policy(filters.get("policy"))
     fetcher = fetcher or liveness.UrllibFetcher()
-    board_cache = {}  # one Ashby board download per org per run
+    board_cache = concurrency.SingleFlightCache()  # one Ashby board download per org per run
+    prefetched = {}
+    if workers and workers > 1:
+        urls = _prefetch_urls(led, candidates, lane)
+        verdicts = concurrency.classify_many(urls, fetcher=fetcher, workers=workers,
+                                             per_host=per_host or concurrency.DEFAULT_PER_HOST, board_cache=board_cache)
+        prefetched = dict(zip(urls, verdicts))
     run_id = led.start_run("ingest", lane, params or {"candidates": len(candidates)}, now=now)
     counts, items, seen = {}, [], set()
 
@@ -228,7 +262,8 @@ def ingest(led, candidates, *, lane=None, policy=None, profile=None, fetcher=Non
                 continue
 
         v, rc = verify_url(url, fetcher=fetcher, receipts=receipts, source=cand.get("source", "ingest"),
-                           query=cand.get("query"), expected_title=None, now=now, board_cache=board_cache)
+                           query=cand.get("query"), expected_title=None, now=now, board_cache=board_cache,
+                           verdict=prefetched.get(url))
         raw = {"live_reason": v.reason, "receipt_hash": rc["receipt_hash"] if rc else None}
         title = metadata.strip_site_suffix(v.title, employer) or cand.get("title")
         if not v.live:
