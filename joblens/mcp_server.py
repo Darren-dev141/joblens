@@ -1,13 +1,15 @@
 """Minimal MCP server (JSON-RPC 2.0 over stdio, newline-delimited), stdlib only.
 
-Tools: joblens_check_url, joblens_search, joblens_verify_receipts.
+Tools: joblens_check_url, joblens_search, joblens_verify_receipts (stateless) and the unified,
+ledger-backed joblens_ingest_and_verify, joblens_preflight, joblens_score, joblens_ledger_status
+(database: arg `db`, else $JOBLENS_DB, else ./jobs.db).
 Run:  python3 -m joblens mcp
 """
 import json
 import os
 import sys
 
-from . import __version__, pipeline, receipts
+from . import __version__, ledger as ledger_mod, pipeline, preflight, receipts, scorer
 
 PROTOCOL = "2024-11-05"
 TOOLS = [
@@ -22,11 +24,40 @@ TOOLS = [
     {"name": "joblens_verify_receipts",
      "description": "Verify the hash chain of a receipts.jsonl file.",
      "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}},
+    {"name": "joblens_ingest_and_verify",
+     "description": "Unified pipeline: source (Firecrawl queries, URLs, or a JSON file) -> live-only gate -> ledger dedup (already-applied roles are skipped) -> ATS pre-flight -> coverage score -> jobs.db upsert + receipts.",
+     "inputSchema": {"type": "object", "properties": {
+         "queries": {"type": "array", "items": {"type": "string"}}, "urls": {"type": "array", "items": {"type": "string"}},
+         "file": {"type": "string"}, "lane": {"type": "string"}, "limit": {"type": "integer", "default": 10},
+         "profile": {"description": "candidate profile object or path to JSON"},
+         "policy": {"type": "object", "description": "pre-flight policy overrides"}, "db": {"type": "string"}}}},
+    {"name": "joblens_preflight",
+     "description": "Evaluate a ledger posting id or a live URL against the hard-stop policy. Returns PASS / HARD_STOP / MANUAL_REVIEW with every triggered rule, and writes a receipt.",
+     "inputSchema": {"type": "object", "properties": {
+         "target": {"type": "string"}, "policy": {"type": "object"}, "db": {"type": "string"}}, "required": ["target"]}},
+    {"name": "joblens_score",
+     "description": "Per-requirement coverage (matched / partial / missing, 0..100, gap list) of a ledger posting against a candidate profile.",
+     "inputSchema": {"type": "object", "properties": {
+         "posting_id": {"type": "string"}, "profile": {"description": "profile object or path to JSON"}, "db": {"type": "string"}},
+         "required": ["posting_id", "profile"]}},
+    {"name": "joblens_ledger_status",
+     "description": "Ledger summary: counts by status/preflight/application, lanes, and the verified-live active set (already-applied roles excluded).",
+     "inputSchema": {"type": "object", "properties": {"lane": {"type": "string"}, "db": {"type": "string"}}}},
 ]
 
 
 def _log():
     return receipts.ReceiptLog(os.environ.get("JOBLENS_RECEIPTS", pipeline.DEFAULT_RECEIPTS))
+
+
+def _ledger(args):
+    return ledger_mod.Ledger(args.get("db") or os.environ.get("JOBLENS_DB", pipeline.DEFAULT_DB))
+
+
+def _policy(args, lane_filters=None):
+    base = dict((lane_filters or {}).get("policy") or {})
+    base.update(args.get("policy") or {})
+    return preflight.load_policy(base)
 
 
 def call_tool(name, args, fetcher=None, client=None):
@@ -43,7 +74,42 @@ def call_tool(name, args, fetcher=None, client=None):
     if name == "joblens_verify_receipts":
         ok, n, errs = receipts.verify_file(args.get("path") or _log().path)
         return {"ok": ok, "receipts": n, "errors": errs}
+    if name in ("joblens_ingest_and_verify", "joblens_preflight", "joblens_score", "joblens_ledger_status"):
+        led = _ledger(args)
+        try:
+            return _ledger_tool(name, args, led, fetcher, client)
+        finally:
+            led.close()
     raise KeyError(name)
+
+
+def _ledger_tool(name, args, led, fetcher, client):
+    if name == "joblens_ledger_status":
+        return led.summary(args.get("lane"))
+    if name == "joblens_score":
+        return pipeline.score_target(led, args["posting_id"], scorer.load_profile(args["profile"]))
+    if name == "joblens_preflight":
+        if fetcher is None:
+            fetcher, _ = pipeline.make_fetcher()
+        return pipeline.preflight_target(led, args["target"], policy=_policy(args), fetcher=fetcher, receipts=_log())
+    lane = args.get("lane")
+    lane_row = led.get_lane(lane) if lane else None
+    if lane and lane_row is None:
+        raise ValueError(f"unknown lane {lane!r}")
+    filters = (lane_row or {}).get("filters", {})
+    queries = args.get("queries") or ([] if args.get("urls") or args.get("file") else filters.get("queries", []))
+    if not (queries or args.get("urls") or args.get("file")):
+        raise ValueError("no sources: pass queries, urls or file (or a lane with `queries`)")
+    prof = args.get("profile") or filters.get("profile")
+    if fetcher is None:
+        fetcher, client_default = pipeline.make_fetcher(client)
+        client = client or client_default
+    cands = pipeline.collect_candidates(queries=queries, urls=args.get("urls") or [],
+                                        files=[args["file"]] if args.get("file") else [],
+                                        client=client, limit=int(args.get("limit", 10)))
+    return pipeline.ingest(led, cands, lane=lane, policy=_policy(args, filters),
+                           profile=scorer.load_profile(prof) if prof else None, fetcher=fetcher, receipts=_log(),
+                           params={"queries": queries, "lane": lane, "via": "mcp"})
 
 
 def handle(msg, fetcher=None, client=None):

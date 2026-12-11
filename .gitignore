@@ -3,3 +3,7 @@ __pycache__/
 data/
 *.jsonl
 !tests/**/*.jsonl
+# local JobLens state (the ledger and your profiles are yours; never published through Pages)
+jobs.db
+jobs.db-*
+profile.json
