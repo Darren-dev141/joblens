@@ -61,7 +61,7 @@ TOOLS = [
          "include_applied": {"type": "boolean", "default": False}, "apply_preflight": {"type": "boolean", "default": False},
          "profile": {"description": "profile object or path (scoring when apply_preflight)"}}, "required": ["query"]}},
     {"name": "joblens_scrape_jobs",
-     "description": "Keyword + location search across public job boards (Remotive, Remote OK, Arbeitnow, Jobicy, Himalayas, HN Who is hiring, and the local 7-ATS discovery index). Per-source status (ok / blocked / rate_limited / error) never sinks the run; rows are deduped across boards by URL and (employer, title); applied roles are skipped; one SCRAPE receipt per source. LinkedIn and Indeed are not scraped (robots.txt / ToS / bot wall).",
+     "description": "Keyword + location search across public job boards (Remotive, Remote OK, Arbeitnow, Jobicy, Himalayas, HN Who is hiring, the local 7-ATS discovery index, and LinkedIn's unauthenticated public guest search). LinkedIn is rate-limited and its robots.txt / User Agreement restrict scraping; drop it via `sources` if undesired. Per-source status (ok / blocked / rate_limited / error) never sinks the run; rows are deduped across boards by URL and (employer, title); applied roles are skipped; one SCRAPE receipt per source. Indeed is not scraped (bot wall).",
      "inputSchema": {"type": "object", "properties": {
          "query": {"type": "string"}, "location": {"type": "string"}, "remote": {"type": "boolean", "default": False},
          "sources": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer", "default": 50},

@@ -171,7 +171,7 @@ class ScrapeTests(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.cache = os.path.join(self.dir, "cache")
-        self.src = [s for s in scrape.DEFAULT_SOURCES if s != "ats_index"]
+        self.src = [s for s in scrape.DEFAULT_SOURCES if s not in ("ats_index", "linkedin")]  # linkedin: test_v231
 
     def run_scrape(self, get, **kw):
         kw.setdefault("sources", self.src)
@@ -270,8 +270,8 @@ class ScrapeTests(unittest.TestCase):
 
     def test_unknown_and_excluded_sources_rejected(self):
         with self.assertRaises(ValueError) as cm:
-            self.run_scrape(routes(), sources=["linkedin"])
-        self.assertIn("robots.txt", str(cm.exception))
+            self.run_scrape(routes(), sources=["indeed"])
+        self.assertIn("403 bot wall", str(cm.exception))
 
     def test_ats_index_source_and_index_rows(self):
         ixp = os.path.join(self.dir, "ix.db")
