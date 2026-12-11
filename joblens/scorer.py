@@ -123,13 +123,17 @@ def extract_requirements(text):
     containing preferred wording) `preferred`. Responsibilities, benefits, pay, EEO/self-id forms,
     company blurbs and other headings end a section, and noise lines are dropped. Only if no
     requirement section exists at all, falls back to requirement-sounding sentences."""
-    lines = []
+    lines, pending = [], ""
     for raw in (text or "").splitlines():
         line = raw.strip()
         if _HARD_STOP_LINE.match(line):
             break
+        if re.fullmatch(r"[-*•·▪‣]", line):  # bullet marker alone on its line: the item is the next line
+            pending = line
+            continue
         if line:
-            lines.append(line)
+            lines.append((pending + " " + line).strip() if pending else line)
+        pending = ""
     reqs, kind, section = [], "required", None
     loose, saw_bullet = [], False  # non-bullet lines inside a section, used only if it had no bullets
 
@@ -155,7 +159,10 @@ def extract_requirements(text):
             saw_bullet = True
             reqs.append(item)
         elif len(body) <= 300 and _REQ_CUE.search(body) and not _BLURB_START.match(body):
-            loose.append(item)
+            if saw_bullet and re.match(r"(?:must|required|minimum)\b", body, re.I):
+                reqs.append(item)  # a trailing "Must be ..." line after the bullets is still a requirement
+            else:
+                loose.append(item)
     flush()
     if reqs:
         return reqs

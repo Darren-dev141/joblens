@@ -130,6 +130,16 @@ class ExtractionTests(unittest.TestCase):
         kinds = {r["text"]: r["kind"] for r in scorer.extract_requirements(text)}
         self.assertEqual(kinds["Active clearance is beneficial but not necessary"], "preferred")
 
+    def test_bullet_marker_on_its_own_line(self):
+        text = "Requisite skills:\n-\nExperience with the Linux kernel\n-\nFamiliarity with constructing eBPF programs.\n"
+        out = [r["text"] for r in scorer.extract_requirements(text)]
+        self.assertEqual(out, ["Experience with the Linux kernel", "Familiarity with constructing eBPF programs."])
+
+    def test_trailing_must_line_after_bullets_is_kept(self):
+        text = "Qualifications\n- Python\n- SQL\nMust be planning on graduating in 2027.\nOffer Deadline\nThe deadline is soon.\n"
+        out = [r["text"] for r in scorer.extract_requirements(text)]
+        self.assertEqual(out, ["Python", "SQL", "Must be planning on graduating in 2027."])
+
     def test_alternate_headings(self):
         text = "Who you might be\n- You know Python well\n\nWhat you should have\n- SQL fluency\n\nIn this role you will\n- Ship things\n"
         out = [r["text"] for r in scorer.extract_requirements(text)]
