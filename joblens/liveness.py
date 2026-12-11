@@ -15,6 +15,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Optional
 
+from . import metadata
+
 LIVE = "LIVE"
 NOT_FOUND = "NOT_FOUND"          # 404 / 410
 CLOSED = "CLOSED"                # page or redirect says the role is closed/filled
@@ -57,6 +59,7 @@ class Verdict:
     final_url: Optional[str] = None
     title: Optional[str] = None
     text: str = ""
+    location: Optional[str] = None
     structured: str = ""  # same content with line/bullet/heading structure kept (for requirement extraction)
 
     @property
@@ -118,12 +121,11 @@ class UrllibFetcher:
             return FetchResult(None, url, error=f"{type(e).__name__}: {e}")
 
 
-def _strip_html(html):
-    html = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1>", " ", html)
-    title = re.search(r"(?is)<title[^>]*>(.*?)</title>", html)
-    text = re.sub(r"(?s)<[^>]+>", " ", html)
-    text = re.sub(r"&nbsp;|&#160;", " ", text)
-    return re.sub(r"\s+", " ", text).strip(), (re.sub(r"\s+", " ", title.group(1)).strip() if title else None)
+def _strip_html(raw):
+    """(readable text, title). Entities are unescaped; the title falls back past placeholders (see metadata)."""
+    body = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1>", " ", raw)
+    text = html.unescape(re.sub(r"(?s)<[^>]+>", " ", body)).replace("\u00a0", " ")
+    return re.sub(r"\s+", " ", text).strip(), metadata.extract_title(raw)
 
 
 def structure_text(raw):
@@ -173,18 +175,19 @@ def classify(url, fetcher=None, expected_title=None, min_text_chars=200):
         return Verdict(status=REDIRECTED_AWAY, reason=f"redirected to generic page {final}", **base)
 
     text, title = _strip_html(res.text or "")
+    loc = metadata.extract_location(res.text or "")
     low = text.lower()
     for m in EXPIRED_MARKERS:
         if m in low:
-            return Verdict(status=EXPIRED, reason=f"page says: '{m}'", title=title, text=text, **base)
+            return Verdict(status=EXPIRED, reason=f"page says: '{m}'", title=title, text=text, location=loc, **base)
     for m in CLOSED_MARKERS:
         if m in low:
-            return Verdict(status=CLOSED, reason=f"page says: '{m}'", title=title, text=text, **base)
+            return Verdict(status=CLOSED, reason=f"page says: '{m}'", title=title, text=text, location=loc, **base)
     if len(text) < min_text_chars:
         return Verdict(status=UNVERIFIED, reason="200 but page has too little readable text (JS shell?)",
-                       title=title, text=text, **base)
+                       title=title, text=text, location=loc, **base)
     if expected_title and _norm(expected_title) not in _norm(text + " " + (title or "")):
         return Verdict(status=UNVERIFIED, reason="200 but expected title not found on page",
-                       title=title, text=text, **base)
+                       title=title, text=text, location=loc, **base)
     why = "HTTP 200, no closed/expired markers" + (", title matches" if expected_title else "")
-    return Verdict(status=LIVE, reason=why, title=title, text=text, structured=structure_text(res.text), **base)
+    return Verdict(status=LIVE, reason=why, title=title, text=text, location=loc, structured=structure_text(res.text), **base)
