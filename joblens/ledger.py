@@ -76,6 +76,11 @@ def canonical_url(url):
     query = [(k, v) for k, v in urllib.parse.parse_qsl(p.query, keep_blank_values=True) if not _TRACKING.match(k)]
     query.sort()
     path = re.sub(r"/+$", "", p.path) or ""
+    if host in ("linkedin.com",) or host.endswith(".linkedin.com"):
+        host = "linkedin.com"
+        m = re.match(r"^/jobs/view/(?:.*-)?(\d+)$", path)  # slug URLs and /jobs/view/<id> are the same posting
+        if m:
+            path = f"/jobs/view/{m.group(1)}"
     return urllib.parse.urlunparse(((p.scheme or "https").lower(), host + port, path, "", urllib.parse.urlencode(query), ""))
 
 

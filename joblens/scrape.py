@@ -5,9 +5,10 @@ Jobicy, Himalayas), the monthly Hacker News "Who is hiring?" thread via the publ
 local discovery index of 7 ATS systems (`ats_index`, built by `joblens discover`). Each source runs in
 its own worker; a blocked / rate-limited / broken source becomes a per-source status, never a crash.
 
-Deliberately not included (see SOURCE_POLICY): LinkedIn's guest endpoints (its robots.txt disallows
-/jobs-guest/ and its User Agreement prohibits scraping), Indeed (bot wall: 403 from a plain client),
-USAJOBS (needs an API key). Sources that ask for attribution keep `source` and the source URL on every row.
+v2.3.1 adds LinkedIn's unauthenticated public guest search, at the owner's request. Note that LinkedIn's
+robots.txt disallows /jobs-guest/ and its User Agreement prohibits scraping, so the adapter is paced
+(one request at a time, a pause between pages, two retries with backoff on 429) and can be left out with
+--sources. Still not included: Indeed (bot wall: 403 from a plain client) and USAJOBS (needs an API key). Sources that ask for attribution keep `source` and the source URL on every row.
 
 Rows are normalized to {url, title, employer, location, source, posted_at, snippet, remote}, deduplicated
 across boards by canonical URL and then by (employer, title) with a small fuzzy match, and roles the
@@ -15,6 +16,7 @@ ledger says you already applied to are dropped. Every source writes one hash-cha
 """
 import difflib
 import hashlib
+import html
 import json
 import os
 import re
@@ -34,14 +36,15 @@ SOURCE_POLICY = {
     "himalayas": "public API (https://himalayas.app/jobs/api/search)",
     "hn": "Hacker News 'Who is hiring?' via the public Algolia HN API",
     "ats_index": "local discovery index (Greenhouse, Lever, Ashby, SmartRecruiters, Recruitee, Workable, Workday)",
+    "linkedin": "LinkedIn unauthenticated public guest search; robots.txt disallows /jobs-guest/ and the User "
+                "Agreement prohibits scraping: paced, rate-limited, exclude with --sources if undesired",
 }
 EXCLUDED = {
-    "linkedin": "robots.txt disallows /jobs-guest/ and the LinkedIn User Agreement prohibits scraping",
     "indeed": "403 bot wall for a plain HTTP client",
     "usajobs": "requires an API key (401 without one)",
     "glassdoor": "no public unauthenticated jobs API",
 }
-DEFAULT_SOURCES = ("remotive", "remoteok", "arbeitnow", "jobicy", "himalayas", "hn", "ats_index")
+DEFAULT_SOURCES = ("remotive", "remoteok", "arbeitnow", "jobicy", "himalayas", "hn", "ats_index", "linkedin")
 CACHE_TTL = {"remotive": 6 * 3600}
 _STATES = {"alabama": "al", "alaska": "ak", "arizona": "az", "arkansas": "ar", "california": "ca", "colorado": "co",
            "connecticut": "ct", "delaware": "de", "florida": "fl", "georgia": "ga", "hawaii": "hi", "idaho": "id",
@@ -135,6 +138,76 @@ def matches_location(r, location, remote=False):
 
 
 # ------------------------------------------------------------------ sources
+
+LINKEDIN_GUEST = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
+LINKEDIN_PAGE = 10          # cards per page
+LINKEDIN_MAX_PAGES = 5      # up to 50 cards per query
+LINKEDIN_PAUSE = 1.0        # seconds between pages (serial, polite)
+LINKEDIN_BACKOFF = (2.0, 6.0)  # waits before each retry of a 429
+_LI_CARD = re.compile(r'data-entity-urn="urn:li:jobPosting:(\d+)"(.*?)(?=data-entity-urn="urn:li:jobPosting:|\Z)', re.S)
+
+
+def _li_field(block, pattern):
+    m = re.search(pattern, block, re.S)
+    return html.unescape(_TAG.sub(" ", m.group(1))).strip() if m else ""
+
+
+def parse_linkedin(page_html):
+    """Parse one guest-search page into rows; URLs are canonical https://www.linkedin.com/jobs/view/<job_id>."""
+    out = []
+    for job_id, block in _LI_CARD.findall(page_html or ""):
+        title = _li_field(block, r'base-search-card__title[^>]*>(.*?)</h3>') or _li_field(block, r'<span class="sr-only">(.*?)</span>')
+        company = _li_field(block, r'base-search-card__subtitle[^>]*>(.*?)</h4>')
+        loc = _li_field(block, r'job-search-card__location[^>]*>(.*?)</span>')
+        m = re.search(r'<time[^>]*datetime="([^"]+)"', block)
+        if not title:
+            continue
+        r = row(f"https://www.linkedin.com/jobs/view/{job_id}", title, company, loc, "linkedin", m.group(1) if m else None, "",
+                "remote" in f"{title} {loc}".lower())
+        r["job_id"] = job_id
+        out.append(r)
+    return out
+
+
+def _li_get(get, url, sleep):
+    for wait in (0,) + LINKEDIN_BACKOFF:
+        if wait:
+            sleep(wait)
+        r = get(url, {"Accept": "text/html"})
+        if r.get("status") != 429:
+            return r
+    return r
+
+
+def src_linkedin(q, loc, remote, limit, get, pages=LINKEDIN_MAX_PAGES, sleep=time.sleep, **_):
+    out, seen, last = [], set(), None
+    params = {"keywords": q, "start": 0}
+    if loc:
+        params["location"] = "United States" if loc.strip().lower() in ("remote", "anywhere") else loc
+    if remote:
+        params["f_WT"] = "2"
+    for page in range(pages):
+        params["start"] = page * LINKEDIN_PAGE
+        if page:
+            sleep(LINKEDIN_PAUSE)
+        r = _li_get(get, LINKEDIN_GUEST + "?" + urllib.parse.urlencode(params), sleep)
+        if r.get("error") or r.get("status") != 200:
+            if out:  # keep what earlier pages returned; report the cut-off
+                return {"status": r.get("status"), "error": None,
+                        "partial": f"stopped at page {page + 1}: {r.get('error') or r.get('status')}"}, out
+            return r, []
+        last = r
+        body = r.get("body") or b""
+        cards = parse_linkedin(body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body))
+        if re.search(r'authwall|checkpoint/challenge', body.decode("utf-8", "replace") if isinstance(body, bytes) else str(body)) and not cards:
+            return {"status": 403, "error": "LinkedIn returned a login / challenge wall"}, []
+        new = [c for c in cards if c["job_id"] not in seen]
+        seen.update(c["job_id"] for c in new)
+        out += new
+        if not new:
+            break
+    return last, out
+
 
 def _get_json(get, url, cache=None, ttl=0):
     if cache and ttl:
@@ -263,7 +336,7 @@ def src_ats_index(q, loc, remote, limit, get, index_path=None, **_):
 
 
 SOURCES = {"remotive": src_remotive, "remoteok": src_remoteok, "arbeitnow": src_arbeitnow, "jobicy": src_jobicy,
-           "himalayas": src_himalayas, "hn": src_hn, "ats_index": src_ats_index}
+           "himalayas": src_himalayas, "hn": src_hn, "ats_index": src_ats_index, "linkedin": src_linkedin}
 
 
 class DiskCache:
@@ -359,9 +432,9 @@ def scrape(query, *, location=None, remote=False, sources=DEFAULT_SOURCES, limit
             r, rows = {"status": None, "error": f"{type(e).__name__}: {e}"}, []
         code = r.get("status") if r else None
         err = r.get("error") if r else "no response"
-        state = ("ok" if not err else "blocked" if code in (401, 403) else "rate_limited" if code == 429
+        state = ("partial" if not err and r and r.get("partial") else "ok" if not err else "blocked" if code in (401, 403) else "rate_limited" if code == 429
                  else "error")
-        return name, {"state": state, "http_status": code, "error": err, "cached": bool(r and r.get("cached")),
+        return name, {"state": state, "http_status": code, "error": err, "cached": bool(r and r.get("cached")), "partial": r.get("partial") if r else None,
                       "raw_rows": len(rows), "ms": round((time.perf_counter() - s0) * 1000, 1)}, rows
 
     with ThreadPoolExecutor(max_workers=max(1, min(int(workers), len(sources)))) as pool:
@@ -393,7 +466,7 @@ def scrape(query, *, location=None, remote=False, sources=DEFAULT_SOURCES, limit
             rc = receipts.append(url=f"scrape://{name}?" + urllib.parse.urlencode({"q": query, "l": location or ""}),
                                  status=SCRAPE, source=f"scrape:{name}", query=query, http_status=st["http_status"],
                                  reason=f"{st['state']}: {st['raw_rows']} raw, {st['matched']} matched"
-                                        + (f"; {st['error']}" if st["error"] else ""),
+                                        + (f"; {st['error']}" if st["error"] else "") + (f"; {st['partial']}" if st.get("partial") else ""),
                                  content_hash=hashlib.sha256(json.dumps(sorted(r["url"] or "" for r in rows)).encode()).hexdigest(),
                                  now=now)
             st["receipt_hash"] = rc["receipt_hash"]
@@ -402,8 +475,8 @@ def scrape(query, *, location=None, remote=False, sources=DEFAULT_SOURCES, limit
             "counts": {"raw": sum(s["raw_rows"] for s in statuses.values()), "matched": len(matched),
                        "duplicates_removed": dups, "already_applied": applied, "returned": len(kept),
                        "location_exact": sum(1 for r in kept if r.get("location_match") == "exact"),
-                       "working_sources": sum(1 for s in statuses.values() if s["state"] == "ok"),
-                       "failed_sources": sum(1 for s in statuses.values() if s["state"] != "ok")},
+                       "working_sources": sum(1 for s in statuses.values() if s["state"] in ("ok", "partial")),
+                       "failed_sources": sum(1 for s in statuses.values() if s["state"] not in ("ok", "partial"))},
             "rows": kept, "wall_s": round(wall, 3), "excluded_sources": EXCLUDED}
 
 
