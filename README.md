@@ -41,6 +41,57 @@ The verification note recorded by the pipeline is shown verbatim in each record'
 
 Half the sample (5 of 10 rows) was independently re-checked by a second reviewer against the original sources. One row stays **unverified** even though a third-party board showed it live, because the employer's own portal never resolved — that discipline is the point of the tool. The pilot dataset is preserved in the dashboard exactly as shipped, next to the feed.
 
+## v2.0 toolkit: live gate, Firecrawl search, receipts, MCP
+
+The dashboard above is unchanged. Alongside it, JobLens now ships a small Python toolkit (standard library only, Python 3.9+) that does the verifying the dashboard displays.
+
+**1. Live-only gate** (`joblens/liveness.py`). Every URL is classified before it can be surfaced:
+
+| Status | Meaning | Surfaced? |
+|---|---|---|
+| `LIVE` | HTTP 200, no closed/expired wording, enough real page text, expected title found (if given) | yes |
+| `NOT_FOUND` | 404 / 410 | no |
+| `CLOSED` / `EXPIRED` | page says filled/closed/expired, or ATS redirects to its closed-job error page | no |
+| `REDIRECTED_AWAY` | bounced to a generic careers index | no |
+| `BLOCKED` | 401/403/429 — cannot tell | no |
+| `UNVERIFIED` | 200 but no positive evidence (empty/JS shell, title mismatch) | no |
+| `ERROR` | network failure, 5xx, bad URL | no |
+
+A non-answer is never promoted to `LIVE`. The fetcher refuses non-http(s) and private/loopback targets (set `JOBLENS_ALLOW_PRIVATE=1` to allow them).
+
+**2. Firecrawl / local Fire-stack adapter** (`joblens/firecrawl.py`). Search and scrape through Firecrawl, configured only by environment variables:
+
+```bash
+export FIRECRAWL_BASE_URL=http://localhost:3002   # self-hosted / local Fire-stack (omit for api.firecrawl.dev)
+export FIRECRAWL_API_KEY=...                      # optional for self-hosted, required for the cloud API
+export FIRECRAWL_API_VERSION=v1                   # or v2
+```
+
+With neither variable set the adapter is "unconfigured": `check` still works over plain HTTP, and `search` exits with a clear message. If a Firecrawl scrape errors, the gate falls back to plain HTTP.
+
+**3. Provenance receipts** (`joblens/receipts.py`). Every check — live or not — appends one line to `data/receipts.jsonl` with source, UTC timestamp, query, status, HTTP status, final URL, SHA-256 of the readable page text, plus a hash chain (`prev` / `receipt_hash`). Editing, deleting, or reordering any earlier line breaks verification.
+
+**4. MCP server** (`joblens/mcp_server.py`) so agents can call JobLens as a tool. Tools: `joblens_check_url`, `joblens_search`, `joblens_verify_receipts`. Example client config (Claude Code / Cursor style):
+
+```json
+{"mcpServers": {"joblens": {"command": "python3", "args": ["-m", "joblens", "mcp"],
+  "cwd": "/path/to/joblens", "env": {"FIRECRAWL_BASE_URL": "http://localhost:3002"}}}}
+```
+
+### Commands
+
+```bash
+python3 -m joblens check <url> [<url> ...] [--title "Data Engineer"]   # exit 2 if any URL is not LIVE
+python3 -m joblens search "data engineer baltimore" --out feed.json   # Firecrawl search -> gate -> live-only feed
+python3 -m joblens verify-receipts data/receipts.jsonl                # exit 1 if the chain is broken
+python3 -m joblens mcp                                                # MCP stdio server
+python3 -m unittest discover -s tests -t . -v                         # offline tests, no network, no keys
+```
+
+`feed.json` uses the same record shape as the dashboard's verified feed (`FEED_LIVE` plus an evidence entry), with each record's `receipt_hash` pointing back to its receipt. It is not auto-loaded into `index.html`.
+
+Known limits: a 200 page with the right words is evidence, not proof the apply flow works; the private-address guard resolves DNS before fetching, so it does not defend against DNS rebinding; the ATS closed-page wording list is English-only.
+
 ## How it works
 
 1. **Collect** — postings are recorded with source URL and timestamp.
@@ -56,6 +107,8 @@ Half the sample (5 of 10 rows) was independently re-checked by a second reviewer
 - `RELEASE-NOTES-v1.1.md` — provenance, classification detail, and the release gate the founding snapshot passed.
 - `RELEASE-NOTES-v1.2.md` — what changed in this update, where every number came from, and how the feed dataset was built.
 - `RELEASE-NOTES-v1.2.1.md` — the CSS-only visual polish pass; data and behavior unchanged.
+- `joblens/` — the v2.0 toolkit (liveness gate, Firecrawl adapter, receipts, MCP server, CLI); `tests/` — its offline unit tests; `.github/workflows/tests.yml` — CI.
+- `LICENSE` — MIT.
 - `tools/build_feed_dataset.py` — the generator that converts a pipeline feed snapshot into the dashboard's feed dataset. Every field is copied or mechanically derived from the snapshot; nothing is hand-entered.
 
 ## Honest limitations
@@ -63,7 +116,7 @@ Half the sample (5 of 10 rows) was independently re-checked by a second reviewer
 - The founding pilot sample is small and nonrandom (10 postings, one metro area, one day). It demonstrates a method, not a job-market statistic.
 - The feed is a snapshot as of the Run 55 refresh (October 27, 2026) — "verified live" means verified then. Four of the previous feed's 80 postings were already gone by this refresh; expect the same churn after it.
 - The master-list counts describe one person's search funnel (one metro focus, one profile), not the job market.
-- The companion Python CLI (collector/classifier) was tested by its author (13/13 unit tests, headless-browser smoke) but is not part of this repo snapshot; the dashboard and its embedded datasets are the reviewed artifact — a second reviewer re-checked the founding data and executed the shipped app independently.
+- The v2.0 toolkit is new and its tests are mocked/offline; it has not yet been run against a live local Fire-stack in this repo's CI. The older companion collector/classifier CLI (13/13 unit tests, headless-browser smoke) is still not part of this repo; the dashboard and its embedded datasets are the reviewed artifact — a second reviewer re-checked the founding data and executed the shipped app independently.
 
 ## Skills demonstrated
 
@@ -72,3 +125,7 @@ Python · Data validation · Evidence auditing · HTML / CSS / JavaScript · Das
 ---
 
 Built by **Darren Foote** — Information Systems (UMBC, 2026); data analysis, CRM and automation work at Constellation Energy. JobLens grew out of a real job search: when you're applying every day, knowing which postings are still real is worth real hours.
+
+## License
+
+MIT — see `LICENSE`.
