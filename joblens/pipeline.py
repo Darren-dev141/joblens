@@ -150,8 +150,20 @@ def load_config(path=None):
 
 
 def _extract_location(text):
+    """Fallback for text-only pages (e.g. Firecrawl Markdown): a 'Location:' line, else the short
+    line right under the first heading."""
     m = re.search(r"(?im)^\s*(?:location|where)\s*[:\-]\s*(.{2,80})$", text or "")
-    return m.group(1).strip() if m else None
+    if m:
+        return m.group(1).strip()
+    lines = [l.strip() for l in (text or "").splitlines()]
+    for i, line in enumerate(lines):
+        if line.startswith("#"):
+            for nxt in lines[i + 1:i + 3]:
+                if nxt and len(nxt) <= 80 and not nxt.startswith(("#", "-", "*")) \
+                        and not re.search(r"(?i)^(apply|back to jobs)|[.!?]$", nxt):
+                    return nxt
+            break
+    return None
 
 
 def collect_candidates(*, queries=(), urls=(), files=(), client=None, limit=10):
@@ -218,7 +230,8 @@ def ingest(led, candidates, *, lane=None, policy=None, profile=None, fetcher=Non
         raw = {"live_reason": v.reason, "receipt_hash": rc["receipt_hash"] if rc else None}
         title = v.title or cand.get("title")
         if not v.live:
-            pid, created = led.upsert_posting(url, employer=employer, title=title, location=cand.get("location"),
+            pid, created = led.upsert_posting(url, employer=employer, title=title,
+                                              location=cand.get("location") or v.location,
                                               status=v.status, source=cand.get("source"), verified=True, raw=raw, now=now)
             bump("not_live")
             bump(v.status.lower())
@@ -226,7 +239,7 @@ def ingest(led, candidates, *, lane=None, policy=None, profile=None, fetcher=Non
             continue
 
         if not existing:  # page title may reveal a duplicate the search-hit title did not
-            dup = led.find_duplicate(employer, title, cand.get("location") or _extract_location(v.structured))
+            dup = led.find_duplicate(employer, title, cand.get("location") or v.location or _extract_location(v.structured))
             if dup:
                 skip(canon, "already_applied" if led.is_handled(dup["id"], lane) else "duplicate", dup["id"])
                 continue
@@ -238,7 +251,7 @@ def ingest(led, candidates, *, lane=None, policy=None, profile=None, fetcher=Non
                     "preflight_reasons": pre["reasons"], "route": pre["route"],
                     "coverage": {"score": cov["score"], "counts": cov["counts"], "gaps": cov["gaps"]} if cov else None})
         pid, created = led.upsert_posting(
-            url, employer=employer, title=title, location=cand.get("location") or _extract_location(text),
+            url, employer=employer, title=title, location=cand.get("location") or v.location or _extract_location(text),
             work_mode=pre["work_mode"], ats_type=pre["ats"], status="LIVE", preflight_verdict=pre["verdict"],
             coverage_score=cov["score"] if cov else None, source=cand.get("source"), verified=True, raw=raw, now=now)
         bump("new" if created else "updated")
