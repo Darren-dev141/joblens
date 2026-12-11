@@ -119,7 +119,9 @@ def min_years_required(text):
     for pat in _YEARS_PATTERNS:
         for m in pat.finditer(text or ""):
             sent = _sentence(text, m.start(), m.end())
-            near = text[max(0, m.start() - 60):m.end() + 40]
+            ls = text.rfind("\n", 0, m.start()) + 1  # soft wording on a neighbouring bullet must not count
+            le = text.find("\n", m.end())
+            near = text[max(ls, m.start() - 60):min(len(text) if le < 0 else le, m.end() + 40)]
             if _SOFT.search(near) or _NOT_CANDIDATE_YEARS.search(sent[max(0, sent.find(m.group(0)) - 40):sent.find(m.group(0)) + len(m.group(0)) + 40]):
                 continue
             lower = int(m.group(1))
