@@ -23,9 +23,10 @@ def make_fetcher(client=None):
     return liveness.UrllibFetcher(), client
 
 
-def verify_url(url, *, fetcher=None, receipts=None, source="manual", query=None, expected_title=None, now=None):
+def verify_url(url, *, fetcher=None, receipts=None, source="manual", query=None, expected_title=None, now=None,
+               board_cache=None):
     """Gate one URL; write a receipt for every outcome (live or not)."""
-    v = liveness.classify(url, fetcher=fetcher, expected_title=expected_title)
+    v = liveness.classify(url, fetcher=fetcher, expected_title=expected_title, board_cache=board_cache)
     receipt = None
     if receipts is not None:
         receipt = receipts.append(
@@ -197,6 +198,7 @@ def ingest(led, candidates, *, lane=None, policy=None, profile=None, fetcher=Non
     filters = (led.get_lane(lane) or {}).get("filters", {}) if lane else {}
     policy = policy or preflight.load_policy(filters.get("policy"))
     fetcher = fetcher or liveness.UrllibFetcher()
+    board_cache = {}  # one Ashby board download per org per run
     run_id = led.start_run("ingest", lane, params or {"candidates": len(candidates)}, now=now)
     counts, items, seen = {}, [], set()
 
@@ -226,7 +228,7 @@ def ingest(led, candidates, *, lane=None, policy=None, profile=None, fetcher=Non
                 continue
 
         v, rc = verify_url(url, fetcher=fetcher, receipts=receipts, source=cand.get("source", "ingest"),
-                           query=cand.get("query"), expected_title=None, now=now)
+                           query=cand.get("query"), expected_title=None, now=now, board_cache=board_cache)
         raw = {"live_reason": v.reason, "receipt_hash": rc["receipt_hash"] if rc else None}
         title = metadata.strip_site_suffix(v.title, employer) or cand.get("title")
         if not v.live:
@@ -245,7 +247,7 @@ def ingest(led, candidates, *, lane=None, policy=None, profile=None, fetcher=Non
                 continue
         text = v.structured or v.text
         pre, prc = preflight.run(url, text, receipts=receipts, policy=policy, title=title,
-                                 work_mode=cand.get("work_mode"), now=now)
+                                 work_mode=cand.get("work_mode") or v.work_mode, now=now)
         cov = scorer.score_posting(text, profile) if profile is not None else None
         raw.update({"text": text[:ledger_mod.MAX_STORED_TEXT], "preflight_receipt_hash": prc["receipt_hash"] if prc else None,
                     "preflight_reasons": pre["reasons"], "route": pre["route"],
@@ -281,7 +283,7 @@ def preflight_target(led, ref, *, policy=None, fetcher=None, receipts=None, now=
         v = liveness.classify(ref, fetcher=fetcher or liveness.UrllibFetcher())
         if not v.live:
             raise RuntimeError(f"posting is not live ({v.status}: {v.reason}); pre-flight needs a live page")
-        url, text, title, mode = ref, v.structured or v.text, v.title, None
+        url, text, title, mode = ref, v.structured or v.text, v.title, v.work_mode
     else:
         raise KeyError(f"no stored text for {ref!r}; run `ingest` first or pass a live URL")
     result, rc = preflight.run(url, text, receipts=receipts, policy=policy, title=title, work_mode=mode, now=now)
