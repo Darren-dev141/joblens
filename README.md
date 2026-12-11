@@ -41,7 +41,7 @@ The verification note recorded by the pipeline is shown verbatim in each record'
 
 Half the sample (5 of 10 rows) was independently re-checked by a second reviewer against the original sources. One row stays **unverified** even though a third-party board showed it live, because the employer's own portal never resolved — that discipline is the point of the tool. The pilot dataset is preserved in the dashboard exactly as shipped, next to the feed.
 
-## The JobLens pipeline (v2.2): one wrapper, one ledger
+## The JobLens pipeline (v2.3): one wrapper, one ledger
 
 JobLens is an open-source job-pipeline wrapper: source postings, prove they're live, dedup against a ledger, check each against your hard-stop policy, score coverage against a profile, and record everything with tamper-evident receipts. Python standard library only; no keys or paid services required (Firecrawl is optional). Nothing in the repo is specific to any person: lanes, policy and profiles are config you own.
 
@@ -97,7 +97,18 @@ These are text heuristics that flag; they are not legal or eligibility determina
 
 **Coverage scorer** (`joblens/scorer.py`) is deliberately not a black box. Requirement lines are pulled from the posting (bullets under requirement-style headings; preferred / nice-to-have lines count half), each is judged `matched` / `partial` / `missing` against a profile, and the score is the weighted average of those judgements (matched = 1, partial = 0.5, missing = 0). Years requirements are checked against `years` per skill or `years_experience`. Output lists each requirement with its matched and missing terms plus a gap list. Profile JSON (see `profile.example.json`): `skills`, `tools`, `domains`, `years_experience`, `years`, `aliases`. Skill recognition uses a built-in vocabulary of common technologies plus your own profile terms; a requirement with no recognisable terms falls back to word overlap, which is coarser.
 
-**MCP** (`python3 -m joblens mcp`; database from `$JOBLENS_DB` or `./jobs.db`, discovery index from `$JOBLENS_INDEX` or `./discover.db`): `joblens_ingest_and_verify`, `joblens_preflight`, `joblens_score`, `joblens_ledger_status`, the v2.2 `joblens_discover_boards`, `joblens_search_discovered`, `joblens_tailor`, `joblens_prep_apply`, plus the original `joblens_check_url`, `joblens_search` (Firecrawl web search), `joblens_verify_receipts`.
+**MCP** (`python3 -m joblens mcp`; database from `$JOBLENS_DB` or `./jobs.db`, discovery index from `$JOBLENS_INDEX` or `./discover.db`): `joblens_ingest_and_verify`, `joblens_preflight`, `joblens_score`, `joblens_ledger_status`, the v2.2 `joblens_discover_boards`, `joblens_search_discovered`, `joblens_tailor`, `joblens_prep_apply`, the v2.3 `joblens_scrape_jobs`, plus the original `joblens_check_url`, `joblens_search` (Firecrawl web search), `joblens_verify_receipts`.
+
+### v2.3: public job-board scraping and 7-ATS discovery
+
+```bash
+python3 -m joblens scrape "data engineer" --location "United States" [--remote] [--sources remotive,jobicy,hn,ats_index] [--limit 50] [--ingest] [--json]
+python3 -m joblens discover --boards builtin      # now Greenhouse, Lever, Ashby, SmartRecruiters, Recruitee, Workable, Workday
+```
+
+- **Scraping** (`joblens/scrape.py`, MCP `joblens_scrape_jobs`): keyword + location search across public, unauthenticated job APIs that publish jobs for reuse (Remotive, Remote OK, Arbeitnow, Jobicy, Himalayas), the Hacker News "Who is hiring?" thread (public Algolia API) and the local discovery index (`ats_index`). Sources run concurrently; a 403 / 429 / broken source is reported per source (`ok`, `blocked`, `rate_limited`, `error`) and never stops the run. Rows are normalized to `url, title, employer, location, source, posted_at, snippet`, deduplicated across boards by canonical URL and by (employer, title) with suffix-insensitive employer names and a small fuzzy title match, filtered by query words in the title and by location (city / state / country, remote roles open to that country count), and roles the ledger says you applied to are dropped. Each source writes one hash-chained `SCRAPE` receipt. `--ingest` writes the rows into the FTS5 index and sends them through the live-gated ledger pipeline. Remotive is cached for 6 hours (it asks to be polled sparingly); sources that ask for credit keep their URL and `source` on every row.
+- **Not scraped, on purpose:** LinkedIn (its robots.txt disallows `/jobs-guest/` and its User Agreement prohibits scraping), Indeed (403 bot wall for a plain client), USAJOBS (needs an API key). JobSpy covers those sites; JobLens does not.
+- **Discovery** adds SmartRecruiters (paged by 100, ETag), Recruitee, Workable and Workday (CXS POST API, paged by 20, capped at 1,000 roles per board; no ETag, so unchanged boards are skipped by body hash). Workday slugs look like `tenant.wd5/SiteName`; slugs are validated so a board list cannot point requests at another host.
 
 ### v2.2: concurrency, discovery, tailoring (stdlib only, no keys)
 
@@ -184,7 +195,7 @@ Known limits: a 200 page with the right words is evidence, not proof the apply f
 - `RELEASE-NOTES-v1.1.md` — provenance, classification detail, and the release gate the founding snapshot passed.
 - `RELEASE-NOTES-v1.2.md` — what changed in this update, where every number came from, and how the feed dataset was built.
 - `RELEASE-NOTES-v1.2.1.md` — the CSS-only visual polish pass; data and behavior unchanged.
-- `joblens/` — the pipeline: `liveness` (gate), `ashby` (public posting API verification for JS-shell Ashby pages), `concurrency` (bounded parallel fetching), `discover` + `boards_registry` (board sync and FTS5 search), `tailor` (Tailoring Brief and Application-Fill Packet), `firecrawl` (adapter), `receipts` (hash chain), `ledger` (jobs.db), `preflight` (policy), `scorer` (coverage), `pipeline` (wrapper), `cli`, `mcp_server`; `tests/` — its offline unit tests; `.github/workflows/tests.yml` — CI.
+- `joblens/` — the pipeline: `liveness` (gate), `ashby` (public posting API verification for JS-shell Ashby pages), `concurrency` (bounded parallel fetching), `discover` + `boards_registry` (7-ATS board sync and FTS5 search), `scrape` (public job-board scraping), `tailor` (Tailoring Brief and Application-Fill Packet), `firecrawl` (adapter), `receipts` (hash chain), `ledger` (jobs.db), `preflight` (policy), `scorer` (coverage), `pipeline` (wrapper), `cli`, `mcp_server`; `tests/` — its offline unit tests; `.github/workflows/tests.yml` — CI.
 - `LICENSE` — MIT.
 - `tools/build_feed_dataset.py` — the generator that converts a pipeline feed snapshot into the dashboard's feed dataset. Every field is copied or mechanically derived from the snapshot; nothing is hand-entered.
 
@@ -200,6 +211,8 @@ Known limits: a 200 page with the right words is evidence, not proof the apply f
 - **v2.1.2 (December 11, 2026)** verifies Ashby job URLs (`jobs.ashbyhq.com/<org>/<job_id>`) against Ashby's public posting API (`https://api.ashbyhq.com/posting-api/job-board/<org>`) with the standard library only, so these JS shells no longer need Firecrawl or a browser: a listed job id is `LIVE` (title, location, work mode and description come from the JSON and go through the same pre-flight, extraction, scoring and receipts as Greenhouse/Lever), an absent id is `CLOSED`, an unknown board is `NOT_FOUND`, and API errors are never `LIVE`. A stored `CLOSED` is also no longer overwritten by a later network `ERROR`, `BLOCKED` or `UNVERIFIED`. Limits: Ashby's API has no company display name (the board slug is used as employer), unlisted jobs stay `UNVERIFIED`, and boards over 40 MB fall back to the page path.
 
 - **v2.2.0 (December 11, 2026)** adds bounded concurrent fetching to `check` and `ingest` (`--workers`, `--per-host`; writes and receipts stay in input order), `discover` / `search` over a local FTS5 index of public Greenhouse / Lever / Ashby boards with ETag / Last-Modified revalidation, and the human-gated `tailor` / `prep-apply` commands. **Breaking:** plain `joblens search <query>` now searches the local index; the Firecrawl web search moved to `joblens search --web`. Limits: discovery covers only the three public board APIs (no Workday, iCIMS, LinkedIn or Indeed); Greenhouse snippets are empty unless `--content`; the tailoring map is term overlap, not semantic matching; `prep-apply` fills no forms itself.
+
+- **v2.3.0 (December 11, 2026)** adds `scrape` (keyword + location search across public job-board APIs, the HN hiring thread and the local index, with cross-board dedup, applied-skip, per-source status and `SCRAPE` receipts) and four more ATS adapters for `discover` (SmartRecruiters, Recruitee, Workable, Workday). Limits: no LinkedIn, Indeed, Glassdoor or ZipRecruiter; the public APIs lean remote and European, so on-site US coverage comes mostly from the ATS index; HN rows are parsed from free text and can mislabel the title or location.
 
 ## Skills demonstrated
 

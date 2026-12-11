@@ -1,6 +1,6 @@
 """JobLens command line: one surface over the whole pipeline.
 
-  init, ingest, check, discover, search, tailor, prep-apply, preflight, score, applied, lane,
+  init, ingest, check, discover, scrape, search, tailor, prep-apply, preflight, score, applied, lane,
   export-feed, export-digest, status, verify-receipts, mcp
 
 Settings precedence: flag > env (JOBLENS_DB / JOBLENS_RECEIPTS) > joblens.json > default.
@@ -10,7 +10,7 @@ import json
 import os
 import sys
 
-from . import concurrency, discover, ledger as ledger_mod, pipeline, preflight, receipts, scorer, tailor
+from . import concurrency, discover, scrape, ledger as ledger_mod, pipeline, preflight, receipts, scorer, tailor
 
 
 def _settings(a):
@@ -98,6 +98,24 @@ def build_parser():
     s.add_argument("--profile")
     s.add_argument("--policy")
     _workers(s)
+
+    sc2 = sub.add_parser("scrape", help="keyword + location search across public job boards (deduped, applied-skipped)")
+    sc2.add_argument("query", nargs="?")
+    sc2.add_argument("--query", dest="query_opt")
+    sc2.add_argument("--location")
+    sc2.add_argument("--remote", action="store_true", help="remote roles only")
+    sc2.add_argument("--sources", default=",".join(scrape.DEFAULT_SOURCES),
+                     help=f"comma list from {','.join(scrape.SOURCES)} (default: all)")
+    sc2.add_argument("--limit", type=int, default=50)
+    sc2.add_argument("--workers", type=int, default=8)
+    sc2.add_argument("--index", help="discovery index for the ats_index source and for --ingest")
+    sc2.add_argument("--cache-dir", help="cache for sources that ask to be polled sparingly")
+    sc2.add_argument("--ingest", action="store_true",
+                     help="also write rows to the FTS5 index and run them through the live-gated ledger pipeline")
+    sc2.add_argument("--lane")
+    sc2.add_argument("--profile")
+    sc2.add_argument("--policy")
+    sc2.add_argument("--json", action="store_true", help="full JSON output")
 
     t = sub.add_parser("tailor", help="Tailoring Brief (Markdown + JSON) for a verified LIVE ledger posting")
     t.add_argument("job_id")
@@ -190,6 +208,8 @@ def main(argv=None):
             ix.close()
         _emit(res)
         return 0 if res["error_count"] < res["boards"] or not res["boards"] else 6
+    if a.cmd == "scrape":
+        return _scrape(a, cfg, db, rcp)
     if a.cmd == "search" and not a.web:
         return _local_search(a, cfg, db, rcp)
     if a.cmd == "search" and not a.ledger:
@@ -212,6 +232,49 @@ def main(argv=None):
         return 3
     finally:
         led.close()
+
+
+def _scrape(a, cfg, db, rcp):
+    q = a.query_opt or a.query
+    if not q:
+        print("error: pass a query (positional or --query)", file=sys.stderr)
+        return 3
+    ix_path = _index_path(a, cfg)
+    led = ledger_mod.Ledger(db) if (os.path.exists(db) or a.ingest) else None
+    try:
+        res = scrape.scrape(q, location=a.location, remote=a.remote, sources=[x.strip() for x in a.sources.split(",") if x.strip()],
+                            limit=a.limit, workers=a.workers, led=led, lane=a.lane, receipts=receipts.ReceiptLog(rcp),
+                            index_path=ix_path, cache_dir=a.cache_dir)
+        if a.ingest:
+            ix = discover.Index(ix_path)
+            try:
+                res["indexed"] = scrape.index_rows(ix, res["rows"])
+            finally:
+                ix.close()
+            lane_row = led.get_lane(a.lane) if a.lane else None
+            filters = (lane_row or {}).get("filters", {})
+            prof = a.profile or filters.get("profile")
+            fetcher, _ = pipeline.make_fetcher()
+            res["ingest"] = pipeline.ingest(led, scrape.to_candidates(res["rows"]), lane=a.lane,
+                                            policy=_policy(a, cfg, filters), profile=scorer.load_profile(prof) if prof else None,
+                                            fetcher=fetcher, receipts=receipts.ReceiptLog(rcp), workers=12,
+                                            params={"scrape_query": q, "location": a.location, "lane": a.lane})
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 3
+    finally:
+        if led:
+            led.close()
+    if a.json:
+        _emit(res)
+    else:
+        for name, st in res["sources"].items():
+            print(f"# {name:10s} {st['state']:12s} raw={st['raw_rows']:<5} matched={st['matched']:<4} {st['ms']} ms"
+                  + (f"  ({st['error']})" if st["error"] else ""))
+        print(f"# {json.dumps(res['counts'])}  wall={res['wall_s']}s")
+        for r in res["rows"]:
+            print(f"{r['source']}\t{r['employer']}\t{r['title']}\t{r['location']}\t{r['url']}")
+    return 0 if res["counts"]["working_sources"] else 6
 
 
 def _local_search(a, cfg, db, rcp):

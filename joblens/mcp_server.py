@@ -3,7 +3,8 @@
 Tools: joblens_check_url, joblens_search, joblens_verify_receipts (stateless); the unified,
 ledger-backed joblens_ingest_and_verify, joblens_preflight, joblens_score, joblens_ledger_status
 (database: arg `db`, else $JOBLENS_DB, else ./jobs.db); discovery joblens_discover_boards,
-joblens_search_discovered (index: arg `index`, else $JOBLENS_INDEX, else ./discover.db); and the
+joblens_search_discovered (index: arg `index`, else $JOBLENS_INDEX, else ./discover.db); public job-board
+scraping joblens_scrape_jobs; and the
 human-gated joblens_tailor, joblens_prep_apply (never submits anything).
 Run:  python3 -m joblens mcp
 """
@@ -11,7 +12,7 @@ import json
 import os
 import sys
 
-from . import __version__, discover, ledger as ledger_mod, pipeline, preflight, receipts, scorer, tailor
+from . import __version__, discover, scrape, ledger as ledger_mod, pipeline, preflight, receipts, scorer, tailor
 
 PROTOCOL = "2024-11-05"
 TOOLS = [
@@ -59,6 +60,14 @@ TOOLS = [
          "index": {"type": "string"}, "db": {"type": "string"}, "lane": {"type": "string"},
          "include_applied": {"type": "boolean", "default": False}, "apply_preflight": {"type": "boolean", "default": False},
          "profile": {"description": "profile object or path (scoring when apply_preflight)"}}, "required": ["query"]}},
+    {"name": "joblens_scrape_jobs",
+     "description": "Keyword + location search across public job boards (Remotive, Remote OK, Arbeitnow, Jobicy, Himalayas, HN Who is hiring, and the local 7-ATS discovery index). Per-source status (ok / blocked / rate_limited / error) never sinks the run; rows are deduped across boards by URL and (employer, title); applied roles are skipped; one SCRAPE receipt per source. LinkedIn and Indeed are not scraped (robots.txt / ToS / bot wall).",
+     "inputSchema": {"type": "object", "properties": {
+         "query": {"type": "string"}, "location": {"type": "string"}, "remote": {"type": "boolean", "default": False},
+         "sources": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer", "default": 50},
+         "index": {"type": "string"}, "db": {"type": "string"}, "lane": {"type": "string"},
+         "ingest": {"type": "boolean", "default": False, "description": "write rows into the FTS5 discovery index"}},
+         "required": ["query"]}},
     {"name": "joblens_tailor",
      "description": "Tailoring Brief for a verified LIVE ledger posting: matched / partial / missing requirement lines, prioritized keyword gaps, bullet-alignment map against the profile's projects/experience, pre-flight summary, optional LLM prompt block. Deterministic.",
      "inputSchema": {"type": "object", "properties": {
@@ -131,6 +140,22 @@ def call_tool(name, args, fetcher=None, client=None):
             return res
         finally:
             ix.close()
+            led.close()
+    if name == "joblens_scrape_jobs":
+        led = _ledger(args)
+        ix_path = args.get("index") or os.environ.get("JOBLENS_INDEX", discover.DEFAULT_INDEX)
+        try:
+            res = scrape.scrape(args["query"], location=args.get("location"), remote=bool(args.get("remote")),
+                                sources=args.get("sources") or scrape.DEFAULT_SOURCES, limit=int(args.get("limit", 50)),
+                                led=led, lane=args.get("lane"), receipts=_log(), index_path=ix_path)
+            if args.get("ingest"):
+                ix = discover.Index(ix_path)
+                try:
+                    res["indexed"] = scrape.index_rows(ix, res["rows"])
+                finally:
+                    ix.close()
+            return res
+        finally:
             led.close()
     if name in ("joblens_tailor", "joblens_prep_apply"):
         led = _ledger(args)

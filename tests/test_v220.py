@@ -292,7 +292,7 @@ class DiscoverTests(_NoSSRF):
         self.assertEqual(discover.load_boards(c), [{"ats": "ashby", "slug": "acme", "company": "Acme"}])
         builtin = discover.load_boards("builtin")
         self.assertGreaterEqual(len(builtin), 40)
-        self.assertEqual({b["ats"] for b in builtin}, set(discover.SUPPORTED_ATS))
+        self.assertEqual({b["ats"] for b in builtin}, {"greenhouse", "lever", "ashby", "smartrecruiters", "recruitee", "workable", "workday"})
 
     def test_ssrf_guard_applies_to_board_fetches(self):
         with mock.patch.object(L, "check_url_safe", return_value="blocked: private address"):
@@ -424,7 +424,7 @@ class McpTests(_NoSSRF):
         names = [t["name"] for t in r["result"]["tools"]]
         for n in ("joblens_discover_boards", "joblens_search_discovered", "joblens_tailor", "joblens_prep_apply"):
             self.assertIn(n, names)
-        self.assertEqual(len(names), 11)
+        self.assertEqual(len(names), 12)
         db = os.path.join(self.dir, "m.db")
         led = LG.Ledger(db)
         pid, _ = led.upsert_posting("https://jobs.lever.co/acme/1", employer="Acme", title="X", status="EXPIRED",
