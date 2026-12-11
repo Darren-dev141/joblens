@@ -24,6 +24,12 @@ class LedgerStickyTests(unittest.TestCase):
         self.assertEqual(row["last_verified_at"], "2026-12-01T00:00:00Z")   # a failed check is not a verification
         self.assertEqual(row["raw"]["live_reason"], "page says closed")      # closing evidence is kept
 
+    def test_every_dead_state_is_sticky_through_non_answers(self):
+        for dead in ("EXPIRED", "NOT_FOUND", "REDIRECTED_AWAY"):
+            self.led.upsert_posting(self.url, status=dead)
+            self.led.upsert_posting(self.url, status="ERROR")
+            self.assertEqual(self.status(), dead)
+
     def test_definite_answers_still_replace_closed(self):
         self.led.upsert_posting(self.url, status="CLOSED")
         self.led.upsert_posting(self.url, status="LIVE", verified=True)
